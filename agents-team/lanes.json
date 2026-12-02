@@ -1,0 +1,119 @@
+{
+  "objective": "Rewrite rsautogui into Modern C++20 (cppautogui) with RAII, Win32 backends, vision locate, and MCP stdio server using isolated git worktree lanes",
+  "base_ref": "main",
+  "integration_command": "cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug -DAUTOGUI_BUILD_TESTS=ON && cmake --build build && ctest --test-dir build --output-on-failure",
+  "lanes": [
+    {
+      "id": "core-foundation",
+      "owner": "claude-code",
+      "branch": "lane/core-foundation",
+      "worktree": "../wt-core-foundation",
+      "depends_on": [],
+      "write_surfaces": [
+        "CMakeLists.txt",
+        ".clang-format",
+        "include/autogui/error.hpp",
+        "include/autogui/types.hpp",
+        "include/autogui/settings.hpp",
+        "include/autogui/failsafe.hpp",
+        "include/autogui/stop.hpp",
+        "include/autogui/tween.hpp",
+        "include/autogui/keys.hpp",
+        "include/autogui/backend.hpp",
+        "src/types.cpp",
+        "src/failsafe.cpp",
+        "src/stop.cpp",
+        "src/tween.cpp",
+        "src/keys.cpp",
+        "src/backend.cpp",
+        "tests/test_framework.hpp",
+        "tests/test_core.cpp"
+      ],
+      "acceptance_commands": [
+        "cmake -S . -B build-core -G Ninja -DCMAKE_BUILD_TYPE=Debug -DAUTOGUI_BUILD_TESTS=ON && cmake --build build-core && ctest --test-dir build-core --output-on-failure"
+      ]
+    },
+    {
+      "id": "vision-locate",
+      "owner": "codex",
+      "branch": "lane/vision-locate",
+      "worktree": "../wt-vision-locate",
+      "depends_on": [
+        "core-foundation"
+      ],
+      "write_surfaces": [
+        "include/autogui/diff.hpp",
+        "include/autogui/locate.hpp",
+        "src/diff.cpp",
+        "src/locate.cpp",
+        "tests/test_vision.cpp"
+      ],
+      "acceptance_commands": [
+        "g++ -std=c++20 -Wall -Wextra -Wpedantic -Iinclude src/types.cpp src/diff.cpp src/locate.cpp tests/test_vision.cpp -pthread -o build-vision-test && ./build-vision-test"
+      ]
+    },
+    {
+      "id": "gui-win32-control",
+      "owner": "claude-code",
+      "branch": "lane/gui-win32-control",
+      "worktree": "../wt-gui-win32-control",
+      "depends_on": [
+        "core-foundation"
+      ],
+      "write_surfaces": [
+        "include/autogui/gui.hpp",
+        "include/autogui/window.hpp",
+        "include/autogui/clipboard.hpp",
+        "include/autogui/dpi.hpp",
+        "include/autogui/autogui.hpp",
+        "src/gui.cpp",
+        "src/window.cpp",
+        "src/clipboard.cpp",
+        "src/dpi.cpp",
+        "tests/test_gui.cpp"
+      ],
+      "acceptance_commands": [
+        "g++ -std=c++20 -Wall -Wextra -Wpedantic -Iinclude src/types.cpp src/failsafe.cpp src/stop.cpp src/tween.cpp src/keys.cpp src/backend.cpp src/dpi.cpp src/clipboard.cpp src/window.cpp src/gui.cpp tests/test_gui.cpp -pthread -o build-gui-test && ./build-gui-test"
+      ]
+    },
+    {
+      "id": "mcp-cli-server",
+      "owner": "gemini-cli",
+      "branch": "lane/mcp-cli-server",
+      "worktree": "../wt-mcp-cli-server",
+      "depends_on": [
+        "core-foundation"
+      ],
+      "write_surfaces": [
+        "include/autogui/mcp_server.hpp",
+        "src/mcp_server.cpp",
+        "apps/autogui_cli.cpp",
+        "examples/cheat_sheet.cpp",
+        "tests/test_mcp.cpp"
+      ],
+      "acceptance_commands": [
+        "g++ -std=c++20 -Wall -Wextra -Wpedantic -Iinclude src/mcp_server.cpp tests/test_mcp.cpp -pthread -o build-mcp-test && ./build-mcp-test"
+      ]
+    },
+    {
+      "id": "integration-docs",
+      "owner": "claude-code",
+      "branch": "lane/integration-docs",
+      "worktree": "../wt-integration-docs",
+      "depends_on": [
+        "vision-locate",
+        "gui-win32-control",
+        "mcp-cli-server"
+      ],
+      "write_surfaces": [
+        "CMakeLists.txt",
+        "README.md",
+        "agents-team/**"
+      ],
+      "acceptance_commands": [
+        "cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug -DAUTOGUI_BUILD_TESTS=ON && cmake --build build && ctest --test-dir build --output-on-failure",
+        "cmake -S . -B build-asan -G Ninja -DCMAKE_BUILD_TYPE=Debug -DAUTOGUI_BUILD_TESTS=ON -DAUTOGUI_ENABLE_SANITIZERS=ON && cmake --build build-asan && ctest --test-dir build-asan --output-on-failure"
+      ]
+    }
+  ]
+}
