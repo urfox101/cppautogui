@@ -29,10 +29,10 @@ sha256sum -c SHA256SUMS.txt
 
 The portable archive contains 20 public headers under `include/autogui` and a static `libautogui.a` for each platform. The installer places Windows binaries in `bin`, the archive in `lib`, and headers in `include`. The Windows library was compiled with GCC 12 POSIX (MinGW-w64). The Linux CLI requires x86-64, glibc 2.34 or later and libstdc++ providing GLIBCXX_3.4.29.
 
-The [C++ example](https://github.com/urfox101/cppautogui/blob/v0.3.2/tests/sdk_consumer.cpp) exercises the simulated backend without interacting with your desktop. From the repository root, build it on Linux with:
+The [C++ example](https://github.com/urfox101/cppautogui/blob/v0.3.2/tests/sdk_consumer.cpp) exercises the simulated backend without interacting with your desktop. The Linux static archive contains GCC 12 LTO bytecode. Install g++-12 for the SDK example. GCC 13 fails at link time with an incompatible LTO version. From the repository root:
 
 ```sh
-g++ -std=c++20 -I include tests/sdk_consumer.cpp linux-x86_64/libautogui.a -pthread -o sdk-consumer
+g++-12 -std=c++20 -I include tests/sdk_consumer.cpp linux-x86_64/libautogui.a -pthread -o sdk-consumer
 ./sdk-consumer
 ```
 

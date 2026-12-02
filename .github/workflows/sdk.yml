@@ -29,7 +29,11 @@ jobs:
           python3 tests/sdk_cli_smoke.py ./linux-x86_64/cppautogui-control
       - name: Compile and run a C++20 consumer
         run: |
-          g++ -std=c++20 -Wall -Wextra -Werror -O2 -I include tests/sdk_consumer.cpp linux-x86_64/libautogui.a -pthread -o "$RUNNER_TEMP/sdk-consumer"
+          if ! command -v g++-12 >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y g++-12
+          fi
+          g++-12 -std=c++20 -Wall -Wextra -Werror -O2 -I include tests/sdk_consumer.cpp linux-x86_64/libautogui.a -pthread -o "$RUNNER_TEMP/sdk-consumer"
           "$RUNNER_TEMP/sdk-consumer"
 
   windows:
