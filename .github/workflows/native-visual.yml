@@ -1,6 +1,12 @@
 name: Native Windows visual MCP
 
 on:
+  push:
+    paths:
+      - 'native/**'
+      - 'tests/**'
+      - 'packaging/**'
+      - '.github/workflows/native-visual.yml'
   pull_request:
   workflow_dispatch:
 
