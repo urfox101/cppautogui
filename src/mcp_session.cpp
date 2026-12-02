@@ -31,17 +31,81 @@ std::size_t skip_ws(std::string_view s, std::size_t i) noexcept {
     return i;
 }
 
+/// Depth-1 lexical JSON object scanner: ignores keys appearing inside string values or nested objects.
 std::optional<std::size_t> find_json_value_start(std::string_view json, std::string_view key) {
-    const std::string needle = "\"" + std::string(key) + "\"";
-    std::size_t pos = 0;
-    while ((pos = json.find(needle, pos)) != std::string_view::npos) {
-        std::size_t i = skip_ws(json, pos + needle.size());
-        if (i < json.size() && json[i] == ':') {
-            return skip_ws(json, i + 1);
+    std::size_t i = skip_ws(json, 0);
+    if (i >= json.size() || json[i] != '{') {
+        return std::nullopt;
+    }
+    int depth = 0;
+    bool in_str = false;
+    bool esc = false;
+    while (i < json.size()) {
+        const char c = json[i];
+        if (in_str) {
+            if (esc) {
+                esc = false;
+            } else if (c == '\\') {
+                esc = true;
+            } else if (c == '"') {
+                in_str = false;
+            }
+            ++i;
+            continue;
         }
-        pos += needle.size();
+        if (c == '{' || c == '[') {
+            ++depth;
+            ++i;
+            continue;
+        }
+        if (c == '}' || c == ']') {
+            --depth;
+            ++i;
+            continue;
+        }
+        if (c == '"' && depth == 1) {
+            const std::size_t key_start = i + 1;
+            ++i;
+            bool k_esc = false;
+            while (i < json.size()) {
+                const char kc = json[i];
+                if (k_esc) {
+                    k_esc = false;
+                } else if (kc == '\\') {
+                    k_esc = true;
+                } else if (kc == '"') {
+                    break;
+                }
+                ++i;
+            }
+            if (i >= json.size()) {
+                return std::nullopt;
+            }
+            const std::string_view found_key = json.substr(key_start, i - key_start);
+            ++i;  // consume closing quote
+            const std::size_t after_ws = skip_ws(json, i);
+            if (after_ws < json.size() && json[after_ws] == ':') {
+                const std::size_t val_start = skip_ws(json, after_ws + 1);
+                if (found_key == key) {
+                    return val_start;
+                }
+                i = after_ws + 1;
+                continue;
+            }
+            continue;
+        }
+        if (c == '"') {
+            in_str = true;
+        }
+        ++i;
     }
     return std::nullopt;
+}
+
+void validate_point_in_bounds(int x, int y, Size image_size, const char* op) {
+    if (x < 0 || y < 0 || x >= image_size.width || y >= image_size.height) {
+        throw Error(ErrorCode::InvalidArgument, std::string{op} + " coordinates out of captured image bounds");
+    }
 }
 
 std::optional<int> extract_json_int(std::string_view json, std::string_view key) {
@@ -340,11 +404,18 @@ std::string McpSession::call_tool(
     if (!stop_latch_.tripped()) {
         overlay_.show("Computer use! Don't move!");
     }
+    struct OverlayCleanup {
+        OverlayNotice* overlay;
+        const stop::StopLatch* latch;
+        ~OverlayCleanup() noexcept {
+            if (latch->tripped()) {
+                overlay->hide();
+            }
+        }
+    } cleanup{&overlay_, &stop_latch_};
+
     try {
         const std::string reply = dispatch_tool(tool_name, args_json, cancel_token);
-        if (stop_latch_.tripped()) {
-            overlay_.hide();
-        }
         if (logger_ != nullptr) {
             const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
                                 clock_fn_() - started)
@@ -353,14 +424,29 @@ std::string McpSession::call_tool(
         }
         return reply;
     } catch (const Error& e) {
-        if (stop_latch_.tripped()) {
-            overlay_.hide();
-        }
         if (logger_ != nullptr) {
             const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
                                 clock_fn_() - started)
                                 .count();
             logger_->record(tool_name, args_json, false, ms, error_code_name(e.code()), e.what());
+        }
+        throw;
+    } catch (const std::exception& e) {
+        overlay_.hide();
+        if (logger_ != nullptr) {
+            const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                clock_fn_() - started)
+                                .count();
+            logger_->record(tool_name, args_json, false, ms, "internal", e.what());
+        }
+        throw;
+    } catch (...) {
+        overlay_.hide();
+        if (logger_ != nullptr) {
+            const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                clock_fn_() - started)
+                                .count();
+            logger_->record(tool_name, args_json, false, ms, "internal", "unknown exception");
         }
         throw;
     }
@@ -492,6 +578,8 @@ std::string McpSession::handle_drag(std::string_view args_json) {
     if (!x1 || !y1 || !x2 || !y2) {
         throw Error(ErrorCode::InvalidArgument, "drag requires x1, y1, x2, y2");
     }
+    validate_point_in_bounds(*x1, *y1, proof.image_size, "drag start");
+    validate_point_in_bounds(*x2, *y2, proof.image_size, "drag end");
     gui_.move_to(proof.target_region.left + *x1, proof.target_region.top + *y1);
     gui_.drag_to(proof.target_region.left + *x2, proof.target_region.top + *y2);
     return "{\"ok\":true}";
@@ -575,6 +663,7 @@ std::string McpSession::handle_run(
     if (steps.empty() || steps.size() > kMaxRunSteps) {
         throw Error(ErrorCode::InvalidArgument, "run requires 1..8 steps");
     }
+    std::optional<std::string> last_capture_id;
     std::ostringstream oss;
     oss << "{\"results\":[";
     for (std::size_t i = 0; i < steps.size(); ++i) {
@@ -583,10 +672,24 @@ std::string McpSession::handle_run(
         if (!tool) {
             throw Error(ErrorCode::InvalidArgument, "run step missing tool name");
         }
+        std::string step_json = steps[i];
+        const std::string placeholder = "\"$last\"";
+        if (const auto pos = step_json.find(placeholder); pos != std::string::npos) {
+            if (!last_capture_id) {
+                throw Error(ErrorCode::InvalidArgument, "$last used before any capture step");
+            }
+            step_json.replace(pos, placeholder.size(), "\"" + *last_capture_id + "\"");
+        }
         if (i > 0) {
             oss << ',';
         }
-        oss << call_tool(*tool, steps[i], cancel_token);
+        const std::string step_reply = call_tool(*tool, step_json, cancel_token);
+        if (*tool == "capture") {
+            if (const auto cid = mcp::Server::extract_json_string(step_reply, "capture_id")) {
+                last_capture_id = *cid;
+            }
+        }
+        oss << step_reply;
     }
     oss << "]}";
     return oss.str();

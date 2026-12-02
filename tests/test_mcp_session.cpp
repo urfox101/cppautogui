@@ -113,5 +113,46 @@ int main() {
         EXPECT_EQ(session.run_depth(), 0U);
     });
 
+
+    runner.run("regression_drag_bounds_last_ref_jsonl_injection_and_json_spoofing", [] {
+        // C-2: JSONL injection prevented
+        const std::string injected = redact_tool_args("click_at", R"({"x":1},"injected":true)");
+        EXPECT_TRUE(injected.find("_raw_invalid_json") != std::string::npos);
+
+        auto fake = std::make_unique<FakeBackend>(200, 100);
+        auto* raw = fake.get();
+        AutoGui gui(std::move(fake));
+        gui.settings_mut().pause = std::chrono::milliseconds{0};
+        stop::StopLatch latch;
+        McpSession session(gui, latch);
+
+        // C-4: drag out-of-bounds rejected
+        const std::string cap = session.call_tool("capture", "{}");
+        const auto cid = mcp::Server::extract_json_string(cap, "capture_id");
+        bool drag_oob = false;
+        try {
+            (void)session.call_tool(
+                "drag",
+                R"({"capture_id":")" + *cid + R"(","x1":10,"y1":10,"x2":999,"y2":10})");
+        } catch (const Error& e) {
+            drag_oob = (e.code() == ErrorCode::InvalidArgument);
+        }
+        EXPECT_TRUE(drag_oob);
+
+        // C-5: handle_run resolves "$last" from prior capture
+        const std::string batch_out = session.call_tool(
+            "run",
+            R"({"steps":[{"tool":"capture"},{"tool":"click_at","capture_id":"$last","x":15,"y":25}]})");
+        EXPECT_TRUE(batch_out.find("\"ok\":true") != std::string::npos);
+
+        // C-6: string value containing "\"x\": 999" must NOT spoof real top-level "x"
+        const std::string cap2 = session.call_tool("capture", "{}");
+        const auto cid2 = mcp::Server::extract_json_string(cap2, "capture_id");
+        (void)session.call_tool(
+            "click_at",
+            R"({"note":"\"x\": 999","capture_id":")" + *cid2 + R"(","x":12,"y":34})");
+        EXPECT_EQ(raw->mouse_pos(), (Point{12, 34}));
+    });
+
     return runner.exit_code();
 }

@@ -443,6 +443,8 @@ UiSnapshot UiAutomation::snapshot(
     });
     if (future.wait_for(options.timeout) != std::future_status::ready) {
         (void)token->try_cancel();
+        // Detach before throwing so ~jthread() never blocks indefinitely on a hung COM call.
+        worker.detach();
         throw Error(ErrorCode::Uia, "UIA snapshot timed out");
     }
     return future.get();
@@ -466,7 +468,7 @@ void UiAutomation::act(
     (void)action;
     (void)timeout;
 #ifdef _WIN32
-    throw Error(ErrorCode::Uia, "Live UIA act requires active Windows desktop session");
+    throw Error(ErrorCode::FeatureDisabled, "Live UIA act is not yet implemented on Win32");
 #else
     throw Error(ErrorCode::UnsupportedPlatform, "UI Automation is implemented on Windows only");
 #endif
@@ -485,7 +487,7 @@ void UiAutomation::set_value(
     (void)value;
     (void)timeout;
 #ifdef _WIN32
-    throw Error(ErrorCode::Uia, "Live UIA set_value requires active Windows desktop session");
+    throw Error(ErrorCode::FeatureDisabled, "Live UIA set_value is not yet implemented on Win32");
 #else
     throw Error(ErrorCode::UnsupportedPlatform, "UI Automation is implemented on Windows only");
 #endif
