@@ -1,4 +1,4 @@
-cppautogui 0.3.2 — Third-party notices
+cppautogui 0.4.0 — Third-party notices
 =====================================
 
 cppautogui is a C++20 rewrite of rsautogui. Preserve the rsautogui
@@ -1152,7 +1152,7 @@ jr-2020 AT jrsoftware.org
 https://jrsoftware.org/
 
 ------------------------------------------------------------------------
-JSON for Modern C++ v3.12.0 (native Windows CLI, starting with 0.3.3)
+JSON for Modern C++ v3.12.0 (native Windows CLI, starting with 0.4.0)
 https://github.com/nlohmann/json/tree/v3.12.0
 Additional copyright notices from the single-header distribution:
 2008-2009 Bjoern Hoehrmann, 2009 Florian Loitsch, 2016-2021 Evan Nemerson,

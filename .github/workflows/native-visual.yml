@@ -52,5 +52,5 @@ jobs:
         run: python tests/parity_mcp_smoke.py dist/visual-native/cppautogui-control.exe --pointer
       - name: Install and uninstall the native Windows build
         run: |
-          $setup = ./packaging/build-windows-installer.ps1 -Version 0.3.3 -DistributionRoot dist/visual-stage
-          ./tests/verify-windows-installer.ps1 -InstallerPath $setup.FullName -DistributionRoot dist/visual-stage -Version 0.3.3
+          $setup = ./packaging/build-windows-installer.ps1 -Version 0.4.0 -DistributionRoot dist/visual-stage
+          ./tests/verify-windows-installer.ps1 -InstallerPath $setup.FullName -DistributionRoot dist/visual-stage -Version 0.4.0
