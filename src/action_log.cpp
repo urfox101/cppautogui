@@ -97,6 +97,51 @@ std::string flatten_single_line(std::string_view input) {
     return out;
 }
 
+
+bool is_balanced_json_object(std::string_view s) noexcept {
+    std::size_t i = 0;
+    while (i < s.size() && (s[i] == ' ' || s[i] == '\t')) {
+        ++i;
+    }
+    if (i >= s.size() || s[i] != '{') {
+        return false;
+    }
+    int depth = 0;
+    bool in_str = false;
+    bool esc = false;
+    for (; i < s.size(); ++i) {
+        const char c = s[i];
+        if (in_str) {
+            if (esc) {
+                esc = false;
+            } else if (c == '\\') {
+                esc = true;
+            } else if (c == '"') {
+                in_str = false;
+            }
+        } else {
+            if (c == '"') {
+                in_str = true;
+            } else if (c == '{' || c == '[') {
+                ++depth;
+            } else if (c == '}' || c == ']') {
+                --depth;
+                if (depth == 0) {
+                    ++i;
+                    while (i < s.size() && (s[i] == ' ' || s[i] == '\t')) {
+                        ++i;
+                    }
+                    return i == s.size() && c == '}';
+                }
+                if (depth < 0) {
+                    return false;
+                }
+            }
+        }
+    }
+    return false;
+}
+
 std::tm to_utc_tm(std::chrono::system_clock::time_point tp) noexcept {
     const std::time_t raw = std::chrono::system_clock::to_time_t(tp);
     std::tm utc{};
@@ -130,6 +175,10 @@ std::string redact_tool_args(
         return "{}";
     }
     const std::string single_line = flatten_single_line(args_json);
+    if (!is_balanced_json_object(single_line)) {
+        return "{\"_raw_invalid_json\":\"" +
+               mcp::Server::json_escape(truncate_utf8_prefix(single_line, max_len)) + "\"}";
+    }
     if (single_line.size() <= max_len) {
         return single_line;
     }

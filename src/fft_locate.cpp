@@ -168,8 +168,18 @@ void invoke_check(const CheckCallback& check) {
 }
 
 [[nodiscard]] bool rects_overlap(const Rect& a, const Rect& b) noexcept {
-    return a.left < (b.left + b.width) && (a.left + a.width) > b.left &&
-           a.top < (b.top + b.height) && (a.top + a.height) > b.top;
+    if (a.width <= 0 || a.height <= 0 || b.width <= 0 || b.height <= 0) {
+        return false;
+    }
+    const auto a_left = static_cast<std::int64_t>(a.left);
+    const auto a_top = static_cast<std::int64_t>(a.top);
+    const auto a_right = a_left + static_cast<std::int64_t>(a.width);
+    const auto a_bottom = a_top + static_cast<std::int64_t>(a.height);
+    const auto b_left = static_cast<std::int64_t>(b.left);
+    const auto b_top = static_cast<std::int64_t>(b.top);
+    const auto b_right = b_left + static_cast<std::int64_t>(b.width);
+    const auto b_bottom = b_top + static_cast<std::int64_t>(b.height);
+    return a_left < b_right && a_right > b_left && a_top < b_bottom && a_bottom > b_top;
 }
 
 }  // namespace
