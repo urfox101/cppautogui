@@ -15,14 +15,11 @@ namespace autogui {
 
 void fft_1d(std::span<std::complex<double>> data, bool inverse);
 
-void fft_2d(
-    std::span<std::complex<double>> data,
-    std::size_t width,
-    std::size_t height,
-    bool inverse);
+void fft_2d(std::span<std::complex<double>> data, std::size_t width, std::size_t height,
+            bool inverse);
 
 class IntegralImage {
-public:
+  public:
     IntegralImage() = default;
 
     IntegralImage(std::span<const double> plane, std::size_t width, std::size_t height);
@@ -32,20 +29,13 @@ public:
 
     [[nodiscard]] double sum(std::size_t x, std::size_t y, std::size_t w, std::size_t h) const;
     [[nodiscard]] double sq_sum(std::size_t x, std::size_t y, std::size_t w, std::size_t h) const;
-    [[nodiscard]] double window_variance_sum(
-        std::size_t x,
-        std::size_t y,
-        std::size_t w,
-        std::size_t h) const;
+    [[nodiscard]] double window_variance_sum(std::size_t x, std::size_t y, std::size_t w,
+                                             std::size_t h) const;
 
-private:
+  private:
     void validate_window(std::size_t x, std::size_t y, std::size_t w, std::size_t h) const;
-    [[nodiscard]] double query_table(
-        const std::vector<double>& table,
-        std::size_t x,
-        std::size_t y,
-        std::size_t w,
-        std::size_t h) const noexcept;
+    [[nodiscard]] double query_table(const std::vector<double>& table, std::size_t x, std::size_t y,
+                                     std::size_t w, std::size_t h) const noexcept;
 
     std::size_t width_{0};
     std::size_t height_{0};
@@ -53,13 +43,11 @@ private:
     std::vector<double> sq_sum_;
 };
 
-[[nodiscard]] std::vector<Rect> locate_confidence_fft(
-    const Screenshot& haystack,
-    const Screenshot& needle,
-    bool grayscale,
-    double threshold,
-    const CheckCallback& check = {});
+[[nodiscard]] std::vector<Rect> locate_confidence_fft(const Screenshot& haystack,
+                                                      const Screenshot& needle, bool grayscale,
+                                                      double threshold,
+                                                      const CheckCallback& check = {});
 
-}  // namespace autogui
+} // namespace autogui
 
-#endif  // AUTOGUI_FFT_LOCATE_HPP
+#endif // AUTOGUI_FFT_LOCATE_HPP

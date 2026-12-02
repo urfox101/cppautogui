@@ -10,8 +10,7 @@
 
 namespace autogui {
 
-Screenshot::Screenshot(std::uint32_t width, std::uint32_t height,
-                       std::vector<std::uint8_t> pixels)
+Screenshot::Screenshot(std::uint32_t width, std::uint32_t height, std::vector<std::uint8_t> pixels)
     : width_(width), height_(height), pixels_(std::move(pixels)) {
     const std::uint64_t expected =
         static_cast<std::uint64_t>(width) * static_cast<std::uint64_t>(height) * 3ULL;
@@ -21,8 +20,7 @@ Screenshot::Screenshot(std::uint32_t width, std::uint32_t height,
 }
 
 Screenshot Screenshot::solid(std::uint32_t width, std::uint32_t height, Rgb color) {
-    const std::size_t count =
-        static_cast<std::size_t>(width) * static_cast<std::size_t>(height);
+    const std::size_t count = static_cast<std::size_t>(width) * static_cast<std::size_t>(height);
     std::vector<std::uint8_t> buf;
     buf.reserve(count * 3);
     for (std::size_t i = 0; i < count; ++i) {
@@ -38,10 +36,9 @@ Rgb Screenshot::get_pixel(std::int32_t x, std::int32_t y) const {
         static_cast<std::uint32_t>(y) >= height_) {
         throw Error(ErrorCode::InvalidArgument, "pixel coordinates out of bounds");
     }
-    const std::size_t idx =
-        (static_cast<std::size_t>(y) * static_cast<std::size_t>(width_) +
-         static_cast<std::size_t>(x)) *
-        3U;
+    const std::size_t idx = (static_cast<std::size_t>(y) * static_cast<std::size_t>(width_) +
+                             static_cast<std::size_t>(x)) *
+                            3U;
     return Rgb{pixels_[idx], pixels_[idx + 1], pixels_[idx + 2]};
 }
 
@@ -50,10 +47,9 @@ void Screenshot::set_pixel(std::int32_t x, std::int32_t y, Rgb color) {
         static_cast<std::uint32_t>(y) >= height_) {
         throw Error(ErrorCode::InvalidArgument, "pixel coordinates out of bounds");
     }
-    const std::size_t idx =
-        (static_cast<std::size_t>(y) * static_cast<std::size_t>(width_) +
-         static_cast<std::size_t>(x)) *
-        3U;
+    const std::size_t idx = (static_cast<std::size_t>(y) * static_cast<std::size_t>(width_) +
+                             static_cast<std::size_t>(x)) *
+                            3U;
     pixels_[idx] = color.r;
     pixels_[idx + 1] = color.g;
     pixels_[idx + 2] = color.b;
@@ -65,7 +61,8 @@ Screenshot Screenshot::region(Rect bounds) const {
     }
     const std::int32_t left = std::max<std::int32_t>(0, bounds.left);
     const std::int32_t top = std::max<std::int32_t>(0, bounds.top);
-    const std::int32_t right = std::min<std::int32_t>(static_cast<std::int32_t>(width_), bounds.right());
+    const std::int32_t right =
+        std::min<std::int32_t>(static_cast<std::int32_t>(width_), bounds.right());
     const std::int32_t bottom =
         std::min<std::int32_t>(static_cast<std::int32_t>(height_), bounds.bottom());
     if (left >= right || top >= bottom) {
@@ -77,10 +74,9 @@ Screenshot Screenshot::region(Rect bounds) const {
     std::vector<std::uint8_t> out;
     out.reserve(row_bytes * static_cast<std::size_t>(out_h));
     for (std::int32_t y = top; y < bottom; ++y) {
-        const std::size_t start =
-            (static_cast<std::size_t>(y) * static_cast<std::size_t>(width_) +
-             static_cast<std::size_t>(left)) *
-            3U;
+        const std::size_t start = (static_cast<std::size_t>(y) * static_cast<std::size_t>(width_) +
+                                   static_cast<std::size_t>(left)) *
+                                  3U;
         out.insert(out.end(), pixels_.begin() + static_cast<std::ptrdiff_t>(start),
                    pixels_.begin() + static_cast<std::ptrdiff_t>(start + row_bytes));
     }
@@ -124,7 +120,7 @@ std::string next_ppm_token(std::istream& in) {
     return {};
 }
 
-}  // namespace
+} // namespace
 
 Screenshot Screenshot::load_ppm(const std::filesystem::path& path) {
     std::ifstream in(path, std::ios::binary);
@@ -159,4 +155,4 @@ Screenshot Screenshot::load_ppm(const std::filesystem::path& path) {
     return Screenshot(width, height, std::move(buf));
 }
 
-}  // namespace autogui
+} // namespace autogui

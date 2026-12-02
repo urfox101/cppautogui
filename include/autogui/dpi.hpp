@@ -3,15 +3,15 @@
 namespace autogui {
 
 class DpiGuard {
-public:
+  public:
     DpiGuard();
     ~DpiGuard() noexcept;
 
     DpiGuard(const DpiGuard&) = delete;
     DpiGuard& operator=(const DpiGuard&) = delete;
 
-private:
+  private:
     void* previous_{nullptr};
 };
 
-}  // namespace autogui
+} // namespace autogui

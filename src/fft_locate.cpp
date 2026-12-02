@@ -32,8 +32,7 @@ struct Candidate {
     double score{0.0};
 };
 
-template <typename T>
-[[nodiscard]] constexpr std::size_t to_dim(T value) noexcept {
+template <typename T> [[nodiscard]] constexpr std::size_t to_dim(T value) noexcept {
     if constexpr (std::is_signed_v<T>) {
         return value > 0 ? static_cast<std::size_t>(value) : std::size_t{0};
     } else {
@@ -51,15 +50,13 @@ void invoke_check(const CheckCallback& check) {
     return a != 0U && b > (std::numeric_limits<std::size_t>::max() / a);
 }
 
-[[nodiscard]] std::vector<std::vector<double>> extract_planes(
-    const Screenshot& img,
-    std::size_t width,
-    std::size_t height,
-    bool grayscale) {
+[[nodiscard]] std::vector<std::vector<double>>
+extract_planes(const Screenshot& img, std::size_t width, std::size_t height, bool grayscale) {
     const auto& px = img.pixels();
     const std::size_t pixel_count = width * height;
     if (px.size() != pixel_count * 3U) {
-        throw Error(ErrorCode::InvalidArgument, "Screenshot pixel buffer size does not match dimensions");
+        throw Error(ErrorCode::InvalidArgument,
+                    "Screenshot pixel buffer size does not match dimensions");
     }
 
     if (grayscale) {
@@ -85,15 +82,11 @@ void invoke_check(const CheckCallback& check) {
     return planes;
 }
 
-[[nodiscard]] double direct_ncc(
-    const std::vector<std::vector<double>>& haystack_planes,
-    std::size_t haystack_w,
-    const std::vector<std::vector<double>>& needle_zero_mean,
-    double template_var_sum,
-    std::size_t x,
-    std::size_t y,
-    std::size_t needle_w,
-    std::size_t needle_h) noexcept {
+[[nodiscard]] double direct_ncc(const std::vector<std::vector<double>>& haystack_planes,
+                                std::size_t haystack_w,
+                                const std::vector<std::vector<double>>& needle_zero_mean,
+                                double template_var_sum, std::size_t x, std::size_t y,
+                                std::size_t needle_w, std::size_t needle_h) noexcept {
     const std::size_t channels = haystack_planes.size();
     const double area = static_cast<double>(needle_w * needle_h);
 
@@ -139,14 +132,11 @@ void invoke_check(const CheckCallback& check) {
     return std::clamp(numerator / denom, -1.0, 1.0);
 }
 
-[[nodiscard]] double direct_rmse_score(
-    const std::vector<std::vector<double>>& haystack_planes,
-    std::size_t haystack_w,
-    const std::vector<double>& template_means,
-    std::size_t x,
-    std::size_t y,
-    std::size_t needle_w,
-    std::size_t needle_h) noexcept {
+[[nodiscard]] double direct_rmse_score(const std::vector<std::vector<double>>& haystack_planes,
+                                       std::size_t haystack_w,
+                                       const std::vector<double>& template_means, std::size_t x,
+                                       std::size_t y, std::size_t needle_w,
+                                       std::size_t needle_h) noexcept {
     const std::size_t channels = haystack_planes.size();
     const double total_samples = static_cast<double>(channels * needle_w * needle_h);
 
@@ -182,14 +172,14 @@ void invoke_check(const CheckCallback& check) {
     return a_left < b_right && a_right > b_left && a_top < b_bottom && a_bottom > b_top;
 }
 
-}  // namespace
+} // namespace
 
 std::size_t next_pow2(std::size_t n) noexcept {
     if (n <= 1U) {
         return 1U;
     }
-    constexpr std::size_t kMaxPow2 =
-        std::size_t{1} << (std::numeric_limits<std::size_t>::digits - 1);
+    constexpr std::size_t kMaxPow2 = std::size_t{1}
+                                     << (std::numeric_limits<std::size_t>::digits - 1);
     if (n > kMaxPow2) {
         return 0U;
     }
@@ -218,8 +208,7 @@ void fft_1d(std::span<std::complex<double>> data, bool inverse) {
 
     for (std::size_t len = 2U; len <= n; len <<= 1U) {
         const std::size_t half = len >> 1U;
-        const double angle =
-            (inverse ? 2.0 : -2.0) * std::numbers::pi / static_cast<double>(len);
+        const double angle = (inverse ? 2.0 : -2.0) * std::numbers::pi / static_cast<double>(len);
         const std::complex<double> wlen{std::cos(angle), std::sin(angle)};
 
         for (std::size_t i = 0U; i < n; i += len) {
@@ -242,14 +231,12 @@ void fft_1d(std::span<std::complex<double>> data, bool inverse) {
     }
 }
 
-void fft_2d(
-    std::span<std::complex<double>> data,
-    std::size_t width,
-    std::size_t height,
-    bool inverse) {
+void fft_2d(std::span<std::complex<double>> data, std::size_t width, std::size_t height,
+            bool inverse) {
     if (width == 0U || height == 0U || !std::has_single_bit(width) ||
         !std::has_single_bit(height)) {
-        throw Error(ErrorCode::InvalidArgument, "fft_2d width and height must be positive powers of two");
+        throw Error(ErrorCode::InvalidArgument,
+                    "fft_2d width and height must be positive powers of two");
     }
     if (mul_overflows(width, height) || data.size() != width * height) {
         throw Error(ErrorCode::InvalidArgument, "fft_2d buffer size does not match width * height");
@@ -271,13 +258,11 @@ void fft_2d(
     }
 }
 
-IntegralImage::IntegralImage(
-    std::span<const double> plane,
-    std::size_t width,
-    std::size_t height)
+IntegralImage::IntegralImage(std::span<const double> plane, std::size_t width, std::size_t height)
     : width_(width), height_(height) {
     if (mul_overflows(width, height) || plane.size() != width * height) {
-        throw Error(ErrorCode::InvalidArgument, "IntegralImage plane size does not match width * height");
+        throw Error(ErrorCode::InvalidArgument,
+                    "IntegralImage plane size does not match width * height");
     }
     if (width == std::numeric_limits<std::size_t>::max() ||
         height == std::numeric_limits<std::size_t>::max() ||
@@ -307,22 +292,15 @@ IntegralImage::IntegralImage(
     }
 }
 
-void IntegralImage::validate_window(
-    std::size_t x,
-    std::size_t y,
-    std::size_t w,
-    std::size_t h) const {
+void IntegralImage::validate_window(std::size_t x, std::size_t y, std::size_t w,
+                                    std::size_t h) const {
     if (w > width_ || h > height_ || x > width_ - w || y > height_ - h) {
         throw Error(ErrorCode::InvalidArgument, "IntegralImage query window out of bounds");
     }
 }
 
-double IntegralImage::query_table(
-    const std::vector<double>& table,
-    std::size_t x,
-    std::size_t y,
-    std::size_t w,
-    std::size_t h) const noexcept {
+double IntegralImage::query_table(const std::vector<double>& table, std::size_t x, std::size_t y,
+                                  std::size_t w, std::size_t h) const noexcept {
     if (w == 0U || h == 0U) {
         return 0.0;
     }
@@ -332,33 +310,22 @@ double IntegralImage::query_table(
     const std::size_t x2 = x + w;
     const std::size_t y2 = y + h;
 
-    return table[y2 * stride + x2] - table[y1 * stride + x2] -
-           table[y2 * stride + x1] + table[y1 * stride + x1];
+    return table[y2 * stride + x2] - table[y1 * stride + x2] - table[y2 * stride + x1] +
+           table[y1 * stride + x1];
 }
 
-double IntegralImage::sum(
-    std::size_t x,
-    std::size_t y,
-    std::size_t w,
-    std::size_t h) const {
+double IntegralImage::sum(std::size_t x, std::size_t y, std::size_t w, std::size_t h) const {
     validate_window(x, y, w, h);
     return query_table(sum_, x, y, w, h);
 }
 
-double IntegralImage::sq_sum(
-    std::size_t x,
-    std::size_t y,
-    std::size_t w,
-    std::size_t h) const {
+double IntegralImage::sq_sum(std::size_t x, std::size_t y, std::size_t w, std::size_t h) const {
     validate_window(x, y, w, h);
     return query_table(sq_sum_, x, y, w, h);
 }
 
-double IntegralImage::window_variance_sum(
-    std::size_t x,
-    std::size_t y,
-    std::size_t w,
-    std::size_t h) const {
+double IntegralImage::window_variance_sum(std::size_t x, std::size_t y, std::size_t w,
+                                          std::size_t h) const {
     validate_window(x, y, w, h);
     if (w == 0U || h == 0U) {
         return 0.0;
@@ -369,16 +336,14 @@ double IntegralImage::window_variance_sum(
     return std::max(0.0, sq - (s * s) / area);
 }
 
-std::vector<Rect> locate_confidence_fft(
-    const Screenshot& haystack,
-    const Screenshot& needle,
-    bool grayscale,
-    double threshold,
-    const CheckCallback& check) {
+std::vector<Rect> locate_confidence_fft(const Screenshot& haystack, const Screenshot& needle,
+                                        bool grayscale, double threshold,
+                                        const CheckCallback& check) {
     invoke_check(check);
 
     if (!std::isfinite(threshold) || threshold < 0.0 || threshold > 1.0) {
-        throw Error(ErrorCode::InvalidArgument, "Confidence threshold must be finite and in [0.0, 1.0]");
+        throw Error(ErrorCode::InvalidArgument,
+                    "Confidence threshold must be finite and in [0.0, 1.0]");
     }
 
     const std::size_t haystack_w = to_dim(haystack.width());
@@ -457,18 +422,10 @@ std::vector<Rect> locate_confidence_fft(
 
                 if (approx_score + kApproxThresholdMargin >= threshold) {
                     const double exact_score = direct_rmse_score(
-                        haystack_planes,
-                        haystack_w,
-                        template_means,
-                        x,
-                        y,
-                        needle_w,
-                        needle_h);
+                        haystack_planes, haystack_w, template_means, x, y, needle_w, needle_h);
                     if (exact_score >= threshold) {
-                        candidates.push_back(Candidate{
-                            static_cast<std::int32_t>(x),
-                            static_cast<std::int32_t>(y),
-                            exact_score});
+                        candidates.push_back(Candidate{static_cast<std::int32_t>(x),
+                                                       static_cast<std::int32_t>(y), exact_score});
                     }
                 }
             }
@@ -541,38 +498,26 @@ std::vector<Rect> locate_confidence_fft(
 
                 const double approx = corr_freq[corr_row + x].real() / denom;
                 if (approx + kApproxThresholdMargin >= threshold) {
-                    const double exact = direct_ncc(
-                        haystack_planes,
-                        haystack_w,
-                        needle_zero_mean,
-                        template_var_sum,
-                        x,
-                        y,
-                        needle_w,
-                        needle_h);
+                    const double exact = direct_ncc(haystack_planes, haystack_w, needle_zero_mean,
+                                                    template_var_sum, x, y, needle_w, needle_h);
                     if (exact >= threshold) {
-                        candidates.push_back(Candidate{
-                            static_cast<std::int32_t>(x),
-                            static_cast<std::int32_t>(y),
-                            exact});
+                        candidates.push_back(Candidate{static_cast<std::int32_t>(x),
+                                                       static_cast<std::int32_t>(y), exact});
                     }
                 }
             }
         }
     }
 
-    std::sort(
-        candidates.begin(),
-        candidates.end(),
-        [](const Candidate& a, const Candidate& b) {
-            if (a.score != b.score) {
-                return a.score > b.score;
-            }
-            if (a.top != b.top) {
-                return a.top < b.top;
-            }
-            return a.left < b.left;
-        });
+    std::sort(candidates.begin(), candidates.end(), [](const Candidate& a, const Candidate& b) {
+        if (a.score != b.score) {
+            return a.score > b.score;
+        }
+        if (a.top != b.top) {
+            return a.top < b.top;
+        }
+        return a.left < b.left;
+    });
 
     std::vector<Rect> results;
     const auto nw_i32 = static_cast<std::int32_t>(needle_w);
@@ -598,4 +543,4 @@ std::vector<Rect> locate_confidence_fft(
     return results;
 }
 
-}  // namespace autogui
+} // namespace autogui

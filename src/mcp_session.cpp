@@ -31,7 +31,8 @@ std::size_t skip_ws(std::string_view s, std::size_t i) noexcept {
     return i;
 }
 
-/// Depth-1 lexical JSON object scanner: ignores keys appearing inside string values or nested objects.
+/// Depth-1 lexical JSON object scanner: ignores keys appearing inside string values or nested
+/// objects.
 std::optional<std::size_t> find_json_value_start(std::string_view json, std::string_view key) {
     std::size_t i = skip_ws(json, 0);
     if (i >= json.size() || json[i] != '{') {
@@ -82,7 +83,7 @@ std::optional<std::size_t> find_json_value_start(std::string_view json, std::str
                 return std::nullopt;
             }
             const std::string_view found_key = json.substr(key_start, i - key_start);
-            ++i;  // consume closing quote
+            ++i; // consume closing quote
             const std::size_t after_ws = skip_ws(json, i);
             if (after_ws < json.size() && json[after_ws] == ':') {
                 const std::size_t val_start = skip_ws(json, after_ws + 1);
@@ -104,7 +105,8 @@ std::optional<std::size_t> find_json_value_start(std::string_view json, std::str
 
 void validate_point_in_bounds(int x, int y, Size image_size, const char* op) {
     if (x < 0 || y < 0 || x >= image_size.width || y >= image_size.height) {
-        throw Error(ErrorCode::InvalidArgument, std::string{op} + " coordinates out of captured image bounds");
+        throw Error(ErrorCode::InvalidArgument,
+                    std::string{op} + " coordinates out of captured image bounds");
     }
 }
 
@@ -210,13 +212,12 @@ std::vector<std::string> extract_json_object_array(std::string_view json, std::s
     return out;
 }
 
-}  // namespace
+} // namespace
 
 OverlayNotice::OverlayNotice(std::string_view initial_message) { show(initial_message); }
 
 OverlayNotice::OverlayNotice(OverlayNotice&& other) noexcept
-    : active_(std::exchange(other.active_, false)),
-      message_(std::move(other.message_))
+    : active_(std::exchange(other.active_, false)), message_(std::move(other.message_))
 #ifdef _WIN32
       ,
       hwnd_(std::exchange(other.hwnd_, nullptr))
@@ -258,8 +259,7 @@ ScreensaverLease::ScreensaverLease(HookFn on_pause, HookFn on_resume)
 
 ScreensaverLease::ScreensaverLease(ScreensaverLease&& other) noexcept
     : paused_(std::exchange(other.paused_, false)),
-      pause_count_(std::exchange(other.pause_count_, 0)),
-      on_pause_(std::move(other.on_pause_)),
+      pause_count_(std::exchange(other.pause_count_, 0)), on_pause_(std::move(other.on_pause_)),
       on_resume_(std::move(other.on_resume_)) {}
 
 ScreensaverLease& ScreensaverLease::operator=(ScreensaverLease&& other) noexcept {
@@ -280,6 +280,11 @@ void ScreensaverLease::pause() {
         if (on_pause_) {
             on_pause_();
         }
+#ifdef _WIN32
+        else {
+            SetThreadExecutionState(ES_CONTINUOUS | ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED);
+        }
+#endif
         paused_ = true;
         ++pause_count_;
     }
@@ -293,6 +298,11 @@ void ScreensaverLease::resume() noexcept {
             } catch (...) {
             }
         }
+#ifdef _WIN32
+        else {
+            SetThreadExecutionState(ES_CONTINUOUS);
+        }
+#endif
         paused_ = false;
     }
 }
@@ -316,15 +326,9 @@ McpSession::DepthGuard::~DepthGuard() noexcept {
     }
 }
 
-McpSession::McpSession(
-    AutoGui& gui,
-    stop::StopLatch& stop_latch,
-    ActionLogger* logger,
-    SteadyClockFn clock_fn)
-    : gui_(gui),
-      stop_latch_(stop_latch),
-      logger_(logger),
-      clock_fn_(std::move(clock_fn)) {
+McpSession::McpSession(AutoGui& gui, stop::StopLatch& stop_latch, ActionLogger* logger,
+                       SteadyClockFn clock_fn)
+    : gui_(gui), stop_latch_(stop_latch), logger_(logger), clock_fn_(std::move(clock_fn)) {
     if (!clock_fn_) {
         clock_fn_ = []() { return std::chrono::steady_clock::now(); };
     }
@@ -370,9 +374,8 @@ void McpSession::ensure_not_cancelled(const mcp::CancelToken* cancel_token) cons
     }
 }
 
-void McpSession::ensure_not_stopped_for_mutation(
-    std::string_view tool_name,
-    std::string_view args_json) const {
+void McpSession::ensure_not_stopped_for_mutation(std::string_view tool_name,
+                                                 std::string_view args_json) const {
     if (is_mutating_tool(tool_name, args_json)) {
         stop_latch_.check();
     }
@@ -396,10 +399,8 @@ CaptureProof McpSession::consume_capture_proof(std::string_view args_json) {
     return proof;
 }
 
-std::string McpSession::call_tool(
-    std::string_view tool_name,
-    std::string_view args_json,
-    const mcp::CancelToken* cancel_token) {
+std::string McpSession::call_tool(std::string_view tool_name, std::string_view args_json,
+                                  const mcp::CancelToken* cancel_token) {
     const auto started = clock_fn_();
     if (!stop_latch_.tripped()) {
         overlay_.show("Computer use! Don't move!");
@@ -417,45 +418,43 @@ std::string McpSession::call_tool(
     try {
         const std::string reply = dispatch_tool(tool_name, args_json, cancel_token);
         if (logger_ != nullptr) {
-            const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
-                                clock_fn_() - started)
-                                .count();
+            const auto ms =
+                std::chrono::duration_cast<std::chrono::milliseconds>(clock_fn_() - started)
+                    .count();
             logger_->record(tool_name, args_json, true, ms);
         }
         return reply;
     } catch (const Error& e) {
         if (logger_ != nullptr) {
-            const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
-                                clock_fn_() - started)
-                                .count();
+            const auto ms =
+                std::chrono::duration_cast<std::chrono::milliseconds>(clock_fn_() - started)
+                    .count();
             logger_->record(tool_name, args_json, false, ms, error_code_name(e.code()), e.what());
         }
         throw;
     } catch (const std::exception& e) {
         overlay_.hide();
         if (logger_ != nullptr) {
-            const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
-                                clock_fn_() - started)
-                                .count();
+            const auto ms =
+                std::chrono::duration_cast<std::chrono::milliseconds>(clock_fn_() - started)
+                    .count();
             logger_->record(tool_name, args_json, false, ms, "internal", e.what());
         }
         throw;
     } catch (...) {
         overlay_.hide();
         if (logger_ != nullptr) {
-            const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
-                                clock_fn_() - started)
-                                .count();
+            const auto ms =
+                std::chrono::duration_cast<std::chrono::milliseconds>(clock_fn_() - started)
+                    .count();
             logger_->record(tool_name, args_json, false, ms, "internal", "unknown exception");
         }
         throw;
     }
 }
 
-std::string McpSession::dispatch_tool(
-    std::string_view tool_name,
-    std::string_view args_json,
-    const mcp::CancelToken* cancel_token) {
+std::string McpSession::dispatch_tool(std::string_view tool_name, std::string_view args_json,
+                                      const mcp::CancelToken* cancel_token) {
     ensure_not_cancelled(cancel_token);
     ensure_not_stopped_for_mutation(tool_name, args_json);
 
@@ -514,8 +513,7 @@ std::string McpSession::handle_session_status() {
     std::ostringstream oss;
     oss << "{\"stopped\":" << (stop_latch_.tripped() ? "true" : "false")
         << ",\"has_capture_proof\":" << (active_proof_.has_value() ? "true" : "false")
-        << ",\"run_depth\":" << depth_
-        << ",\"screensaver\":" << screensaver_.status_json() << "}";
+        << ",\"run_depth\":" << depth_ << ",\"screensaver\":" << screensaver_.status_json() << "}";
     return oss.str();
 }
 
@@ -536,8 +534,8 @@ std::string McpSession::handle_capture(std::string_view) {
     CaptureProof proof;
     proof.capture_id = cid;
     proof.created_at = clock_fn_();
-    proof.image_size = Size{static_cast<std::int32_t>(shot.width()),
-                            static_cast<std::int32_t>(shot.height())};
+    proof.image_size =
+        Size{static_cast<std::int32_t>(shot.width()), static_cast<std::int32_t>(shot.height())};
     proof.target_region = Rect{0, 0, proof.image_size.width, proof.image_size.height};
     active_proof_ = proof;
     return "{\"capture_id\":\"" + cid + "\",\"width\":" + std::to_string(shot.width()) +
@@ -550,7 +548,8 @@ std::string McpSession::handle_click_at(std::string_view args_json) {
     const auto y = extract_json_int(args_json, "y");
     if (!x || !y || *x < 0 || *y < 0 || *x >= proof.image_size.width ||
         *y >= proof.image_size.height) {
-        throw Error(ErrorCode::InvalidArgument, "click_at coordinates out of captured image bounds");
+        throw Error(ErrorCode::InvalidArgument,
+                    "click_at coordinates out of captured image bounds");
     }
     gui_.move_to(proof.target_region.left + *x, proof.target_region.top + *y);
     gui_.click();
@@ -620,12 +619,12 @@ std::string McpSession::handle_hotkey(std::string_view args_json) {
     return "{\"ok\":true}";
 }
 
-std::string McpSession::handle_wait_change(
-    std::string_view args_json,
-    const mcp::CancelToken* cancel_token) {
+std::string McpSession::handle_wait_change(std::string_view args_json,
+                                           const mcp::CancelToken* cancel_token) {
     ensure_not_cancelled(cancel_token);
     const auto before = gui_.screenshot();
-    const int timeout_ms = std::clamp(extract_json_int(args_json, "timeout_ms").value_or(50), 0, 5000);
+    const int timeout_ms =
+        std::clamp(extract_json_int(args_json, "timeout_ms").value_or(50), 0, 5000);
     const auto deadline = clock_fn_() + std::chrono::milliseconds{timeout_ms};
     while (clock_fn_() < deadline) {
         ensure_not_cancelled(cancel_token);
@@ -655,9 +654,8 @@ std::string McpSession::handle_screensaver(std::string_view args_json) {
     throw Error(ErrorCode::InvalidArgument, "unknown screensaver action");
 }
 
-std::string McpSession::handle_run(
-    std::string_view args_json,
-    const mcp::CancelToken* cancel_token) {
+std::string McpSession::handle_run(std::string_view args_json,
+                                   const mcp::CancelToken* cancel_token) {
     DepthGuard guard(depth_);
     const auto steps = extract_json_object_array(args_json, "steps");
     if (steps.empty() || steps.size() > kMaxRunSteps) {
@@ -695,4 +693,4 @@ std::string McpSession::handle_run(
     return oss.str();
 }
 
-}  // namespace autogui
+} // namespace autogui

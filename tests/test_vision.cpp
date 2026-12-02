@@ -75,9 +75,8 @@ int main() {
         auto needle = Screenshot::solid(4, 4, Rgb{255, 255, 255});
         bool stopped = false;
         try {
-            (void)locate_all_in(hay, needle, {}, [] {
-                throw Error(ErrorCode::Stopped, "emergency stop");
-            });
+            (void)locate_all_in(hay, needle, {},
+                                [] { throw Error(ErrorCode::Stopped, "emergency stop"); });
         } catch (const Error& e) {
             stopped = (e.code() == ErrorCode::Stopped);
         }

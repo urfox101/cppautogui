@@ -17,10 +17,9 @@ bool triggered(const Settings& settings, Point pos) noexcept {
 
 void check(const Settings& settings, Point pos) {
     if (triggered(settings, pos)) {
-        throw Error(ErrorCode::FailSafe,
-                    "fail-safe triggered at corner (" + std::to_string(pos.x) + ", " +
-                        std::to_string(pos.y) + ")");
+        throw Error(ErrorCode::FailSafe, "fail-safe triggered at corner (" + std::to_string(pos.x) +
+                                             ", " + std::to_string(pos.y) + ")");
     }
 }
 
-}  // namespace autogui::failsafe
+} // namespace autogui::failsafe

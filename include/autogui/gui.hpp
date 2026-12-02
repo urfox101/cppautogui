@@ -19,20 +19,20 @@ namespace autogui {
 class AutoGui;
 
 class KeyHold {
-public:
+  public:
     KeyHold(AutoGui& gui, std::vector<std::string> keys);
     ~KeyHold() noexcept;
 
     KeyHold(const KeyHold&) = delete;
     KeyHold& operator=(const KeyHold&) = delete;
 
-private:
+  private:
     AutoGui* gui_{nullptr};
     std::vector<std::string> keys_{};
 };
 
 class AutoGui {
-public:
+  public:
     AutoGui();
     explicit AutoGui(std::unique_ptr<Backend> backend);
     AutoGui(std::unique_ptr<Backend> backend, Settings settings);
@@ -55,8 +55,7 @@ public:
     void mouse_up(MouseButton button = MouseButton::Left);
     void drag_to(std::int32_t x, std::int32_t y,
                  std::chrono::milliseconds duration = std::chrono::milliseconds{0},
-                 MouseButton button = MouseButton::Left,
-                 const Tween& tween = tweens::linear);
+                 MouseButton button = MouseButton::Left, const Tween& tween = tweens::linear);
     void scroll(std::int32_t dy, std::int32_t dx = 0);
 
     void key_down(std::string_view key);
@@ -72,7 +71,7 @@ public:
     void check_safety() const;
     void trip_stop() noexcept { stop_latch_.trip(); }
 
-private:
+  private:
     friend class KeyHold;
     void after_mutation() const;
     void release_key_unconditional(std::string_view key) noexcept;
@@ -82,4 +81,4 @@ private:
     stop::StopLatch stop_latch_;
 };
 
-}  // namespace autogui
+} // namespace autogui

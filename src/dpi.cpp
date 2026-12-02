@@ -24,4 +24,4 @@ DpiGuard::~DpiGuard() noexcept {
 #endif
 }
 
-}  // namespace autogui
+} // namespace autogui

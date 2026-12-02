@@ -45,7 +45,8 @@ int main() {
 
         bool reused = false;
         try {
-            (void)session.call_tool("click_at", R"({"capture_id":")" + *cid + R"(","x":10,"y":20})");
+            (void)session.call_tool("click_at",
+                                    R"({"capture_id":")" + *cid + R"(","x":10,"y":20})");
         } catch (const Error& e) {
             reused = (e.code() == ErrorCode::InvalidArgument);
         }
@@ -84,7 +85,8 @@ int main() {
         EXPECT_TRUE(denied);
 
         latch.trip();
-        EXPECT_TRUE(session.call_tool("session_status").find("\"stopped\":true") != std::string::npos);
+        EXPECT_TRUE(session.call_tool("session_status").find("\"stopped\":true") !=
+                    std::string::npos);
         EXPECT_TRUE(session.call_tool("cursor_position").find("\"x\":") != std::string::npos);
 
         bool blocked = false;
@@ -113,7 +115,6 @@ int main() {
         EXPECT_EQ(session.run_depth(), 0U);
     });
 
-
     runner.run("regression_drag_bounds_last_ref_jsonl_injection_and_json_spoofing", [] {
         // C-2: JSONL injection prevented
         const std::string injected = redact_tool_args("click_at", R"({"x":1},"injected":true)");
@@ -131,9 +132,8 @@ int main() {
         const auto cid = mcp::Server::extract_json_string(cap, "capture_id");
         bool drag_oob = false;
         try {
-            (void)session.call_tool(
-                "drag",
-                R"({"capture_id":")" + *cid + R"(","x1":10,"y1":10,"x2":999,"y2":10})");
+            (void)session.call_tool("drag", R"({"capture_id":")" + *cid +
+                                                R"(","x1":10,"y1":10,"x2":999,"y2":10})");
         } catch (const Error& e) {
             drag_oob = (e.code() == ErrorCode::InvalidArgument);
         }
@@ -148,9 +148,8 @@ int main() {
         // C-6: string value containing "\"x\": 999" must NOT spoof real top-level "x"
         const std::string cap2 = session.call_tool("capture", "{}");
         const auto cid2 = mcp::Server::extract_json_string(cap2, "capture_id");
-        (void)session.call_tool(
-            "click_at",
-            R"({"note":"\"x\": 999","capture_id":")" + *cid2 + R"(","x":12,"y":34})");
+        (void)session.call_tool("click_at", R"({"note":"\"x\": 999","capture_id":")" + *cid2 +
+                                                R"(","x":12,"y":34})");
         EXPECT_EQ(raw->mouse_pos(), (Point{12, 34}));
     });
 

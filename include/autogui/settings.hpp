@@ -31,4 +31,4 @@ struct Settings {
     [[nodiscard]] static Settings defaults() { return for_screen(1920, 1080); }
 };
 
-}  // namespace autogui
+} // namespace autogui

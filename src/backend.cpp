@@ -1,6 +1,7 @@
 #include "autogui/backend.hpp"
 
 #include <algorithm>
+#include <array>
 
 #include "autogui/error.hpp"
 #include "autogui/keys.hpp"
@@ -17,20 +18,19 @@ namespace autogui {
 namespace {
 const char* button_label(MouseButton b) noexcept {
     switch (b) {
-        case MouseButton::Left:
-            return "Left";
-        case MouseButton::Right:
-            return "Right";
-        case MouseButton::Middle:
-            return "Middle";
+    case MouseButton::Left:
+        return "Left";
+    case MouseButton::Right:
+        return "Right";
+    case MouseButton::Middle:
+        return "Middle";
     }
     return "Left";
 }
-}  // namespace
+} // namespace
 
 FakeBackend::FakeBackend(std::int32_t width, std::int32_t height)
-    : pos_{width / 2, height / 2},
-      size_{width, height},
+    : pos_{width / 2, height / 2}, size_{width, height},
       screen_(Screenshot::solid(static_cast<std::uint32_t>(std::max(0, width)),
                                 static_cast<std::uint32_t>(std::max(0, height)), Rgb{0, 0, 0})) {}
 
@@ -112,7 +112,7 @@ void FakeBackend::record(std::string event) {
 namespace {
 
 class Win32Backend final : public Backend {
-public:
+  public:
     Point mouse_pos() const override {
         POINT pt{};
         if (GetCursorPos(&pt) == 0) {
@@ -131,15 +131,15 @@ public:
         INPUT input{};
         input.type = INPUT_MOUSE;
         switch (b) {
-            case MouseButton::Left:
-                input.mi.dwFlags = down ? MOUSEEVENTF_LEFTDOWN : MOUSEEVENTF_LEFTUP;
-                break;
-            case MouseButton::Right:
-                input.mi.dwFlags = down ? MOUSEEVENTF_RIGHTDOWN : MOUSEEVENTF_RIGHTUP;
-                break;
-            case MouseButton::Middle:
-                input.mi.dwFlags = down ? MOUSEEVENTF_MIDDLEDOWN : MOUSEEVENTF_MIDDLEUP;
-                break;
+        case MouseButton::Left:
+            input.mi.dwFlags = down ? MOUSEEVENTF_LEFTDOWN : MOUSEEVENTF_LEFTUP;
+            break;
+        case MouseButton::Right:
+            input.mi.dwFlags = down ? MOUSEEVENTF_RIGHTDOWN : MOUSEEVENTF_RIGHTUP;
+            break;
+        case MouseButton::Middle:
+            input.mi.dwFlags = down ? MOUSEEVENTF_MIDDLEDOWN : MOUSEEVENTF_MIDDLEUP;
+            break;
         }
         if (SendInput(1, &input, sizeof(INPUT)) != 1) {
             throw Error(ErrorCode::Input, "SendInput(mouse button) failed");
@@ -179,28 +179,67 @@ public:
                 throw Error(ErrorCode::InvalidArgument, "unmappable ASCII key");
             }
             vk = static_cast<WORD>(mapped & 0xFF);
-        } else if (*canonical == "enter") {
-            vk = VK_RETURN;
-        } else if (*canonical == "tab") {
-            vk = VK_TAB;
-        } else if (*canonical == "space") {
-            vk = VK_SPACE;
-        } else if (*canonical == "backspace") {
-            vk = VK_BACK;
-        } else if (*canonical == "delete") {
-            vk = VK_DELETE;
-        } else if (*canonical == "esc") {
-            vk = VK_ESCAPE;
-        } else if (*canonical == "ctrl") {
-            vk = VK_CONTROL;
-        } else if (*canonical == "shift") {
-            vk = VK_SHIFT;
-        } else if (*canonical == "alt") {
-            vk = VK_MENU;
-        } else if (*canonical == "meta") {
-            vk = VK_LWIN;
         } else {
-            throw Error(ErrorCode::InvalidArgument, "unsupported Win32 virtual key");
+            constexpr std::array<std::pair<std::string_view, WORD>, 52> kVkTable = {{
+                {"enter", VK_RETURN},
+                {"tab", VK_TAB},
+                {"space", VK_SPACE},
+                {"backspace", VK_BACK},
+                {"delete", VK_DELETE},
+                {"esc", VK_ESCAPE},
+                {"up", VK_UP},
+                {"down", VK_DOWN},
+                {"left", VK_LEFT},
+                {"right", VK_RIGHT},
+                {"home", VK_HOME},
+                {"end", VK_END},
+                {"pageup", VK_PRIOR},
+                {"pagedown", VK_NEXT},
+                {"insert", VK_INSERT},
+                {"printscreen", VK_SNAPSHOT},
+                {"pause", VK_PAUSE},
+                {"capslock", VK_CAPITAL},
+                {"numlock", VK_NUMLOCK},
+                {"scrolllock", VK_SCROLL},
+                {"shift", VK_SHIFT},
+                {"shiftright", VK_RSHIFT},
+                {"ctrl", VK_CONTROL},
+                {"ctrlright", VK_RCONTROL},
+                {"alt", VK_MENU},
+                {"altright", VK_RMENU},
+                {"meta", VK_LWIN},
+                {"volumedown", VK_VOLUME_DOWN},
+                {"volumeup", VK_VOLUME_UP},
+                {"volumemute", VK_VOLUME_MUTE},
+                {"f1", VK_F1},
+                {"f2", VK_F2},
+                {"f3", VK_F3},
+                {"f4", VK_F4},
+                {"f5", VK_F5},
+                {"f6", VK_F6},
+                {"f7", VK_F7},
+                {"f8", VK_F8},
+                {"f9", VK_F9},
+                {"f10", VK_F10},
+                {"f11", VK_F11},
+                {"f12", VK_F12},
+                {"f13", VK_F13},
+                {"f14", VK_F14},
+                {"f15", VK_F15},
+                {"f16", VK_F16},
+                {"f17", VK_F17},
+                {"f18", VK_F18},
+                {"f19", VK_F19},
+                {"f20", VK_F20},
+                {"f21", VK_F21},
+                {"f22", VK_F22},
+            }};
+            const auto it = std::find_if(kVkTable.begin(), kVkTable.end(),
+                                         [&](const auto& kv) { return kv.first == *canonical; });
+            if (it == kVkTable.end()) {
+                throw Error(ErrorCode::InvalidArgument, "unsupported Win32 virtual key");
+            }
+            vk = it->second;
         }
         INPUT input{};
         input.type = INPUT_KEYBOARD;
@@ -215,8 +254,8 @@ public:
         if (utf8.empty()) {
             return;
         }
-        const int wide_len = MultiByteToWideChar(
-            CP_UTF8, 0, utf8.data(), static_cast<int>(utf8.size()), nullptr, 0);
+        const int wide_len =
+            MultiByteToWideChar(CP_UTF8, 0, utf8.data(), static_cast<int>(utf8.size()), nullptr, 0);
         if (wide_len <= 0) {
             throw Error(ErrorCode::InvalidArgument, "invalid UTF-8 text");
         }
@@ -283,9 +322,8 @@ public:
             throw Error(ErrorCode::Screenshot, "GDI bitmap creation failed");
         }
         const HGDIOBJ prev = SelectObject(mem_dc.dc, bitmap.bmp);
-        const BOOL ok =
-            BitBlt(mem_dc.dc, 0, 0, area.width, area.height, screen_dc.dc, area.left, area.top,
-                   SRCCOPY | CAPTUREBLT);
+        const BOOL ok = BitBlt(mem_dc.dc, 0, 0, area.width, area.height, screen_dc.dc, area.left,
+                               area.top, SRCCOPY | CAPTUREBLT);
         SelectObject(mem_dc.dc, prev);
         if (ok == 0) {
             throw Error(ErrorCode::Screenshot, "BitBlt capture failed");
@@ -293,7 +331,7 @@ public:
         BITMAPINFO bmi{};
         bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
         bmi.bmiHeader.biWidth = area.width;
-        bmi.bmiHeader.biHeight = -area.height;  // top-down
+        bmi.bmiHeader.biHeight = -area.height; // top-down
         bmi.bmiHeader.biPlanes = 1;
         bmi.bmiHeader.biBitCount = 32;
         bmi.bmiHeader.biCompression = BI_RGB;
@@ -319,7 +357,7 @@ public:
     }
 };
 
-}  // namespace
+} // namespace
 #endif
 
 std::unique_ptr<Backend> make_default_backend() {
@@ -330,4 +368,4 @@ std::unique_ptr<Backend> make_default_backend() {
 #endif
 }
 
-}  // namespace autogui
+} // namespace autogui

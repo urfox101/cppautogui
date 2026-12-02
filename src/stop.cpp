@@ -53,9 +53,7 @@ void StopLatch::arm() {
 
 void StopLatch::trip() noexcept { state_->tripped.store(true, std::memory_order_seq_cst); }
 
-bool StopLatch::tripped() const noexcept {
-    return state_->tripped.load(std::memory_order_seq_cst);
-}
+bool StopLatch::tripped() const noexcept { return state_->tripped.load(std::memory_order_seq_cst); }
 
 void StopLatch::check() const {
     if (tripped()) {
@@ -63,4 +61,4 @@ void StopLatch::check() const {
     }
 }
 
-}  // namespace autogui::stop
+} // namespace autogui::stop

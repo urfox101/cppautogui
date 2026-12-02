@@ -97,7 +97,6 @@ std::string flatten_single_line(std::string_view input) {
     return out;
 }
 
-
 bool is_balanced_json_object(std::string_view s) noexcept {
     std::size_t i = 0;
     while (i < s.size() && (s[i] == ' ' || s[i] == '\t')) {
@@ -153,12 +152,10 @@ std::tm to_utc_tm(std::chrono::system_clock::time_point tp) noexcept {
     return utc;
 }
 
-}  // namespace
+} // namespace
 
-std::string redact_tool_args(
-    std::string_view tool_name,
-    std::string_view args_json,
-    std::size_t max_len) {
+std::string redact_tool_args(std::string_view tool_name, std::string_view args_json,
+                             std::size_t max_len) {
     if (is_sensitive_text_tool(tool_name)) {
         std::size_t char_count = 0;
         if (const auto text = mcp::Server::extract_json_string(args_json, "text")) {
@@ -188,10 +185,8 @@ std::string redact_tool_args(
            ",\"preview\":\"" + mcp::Server::json_escape(prefix) + "...\"}";
 }
 
-std::vector<std::string> find_expired_logs(
-    const std::vector<std::string>& names,
-    std::string_view today_ymd,
-    int retention_days) {
+std::vector<std::string> find_expired_logs(const std::vector<std::string>& names,
+                                           std::string_view today_ymd, int retention_days) {
     std::vector<std::string> expired;
     if (retention_days < 0) {
         return expired;
@@ -219,10 +214,8 @@ std::vector<std::string> find_expired_logs(
     return expired;
 }
 
-std::size_t prune_old_logs(
-    const std::filesystem::path& dir,
-    std::string_view today_ymd,
-    int retention_days) {
+std::size_t prune_old_logs(const std::filesystem::path& dir, std::string_view today_ymd,
+                           int retention_days) {
     std::error_code ec;
     if (!std::filesystem::exists(dir, ec) || !std::filesystem::is_directory(dir, ec)) {
         return 0;
@@ -251,17 +244,17 @@ std::size_t prune_old_logs(
 std::string format_utc_timestamp(std::chrono::system_clock::time_point tp) {
     const std::tm utc = to_utc_tm(tp);
     char buf[32];
-    const int n = std::snprintf(
-        buf, sizeof(buf), "%04d-%02d-%02dT%02d:%02d:%02dZ",
-        utc.tm_year + 1900, utc.tm_mon + 1, utc.tm_mday, utc.tm_hour, utc.tm_min, utc.tm_sec);
+    const int n =
+        std::snprintf(buf, sizeof(buf), "%04d-%02d-%02dT%02d:%02d:%02dZ", utc.tm_year + 1900,
+                      utc.tm_mon + 1, utc.tm_mday, utc.tm_hour, utc.tm_min, utc.tm_sec);
     return n > 0 ? std::string(buf, static_cast<std::size_t>(n)) : std::string{};
 }
 
 std::string format_utc_ymd(std::chrono::system_clock::time_point tp) {
     const std::tm utc = to_utc_tm(tp);
     char buf[16];
-    const int n = std::snprintf(
-        buf, sizeof(buf), "%04d-%02d-%02d", utc.tm_year + 1900, utc.tm_mon + 1, utc.tm_mday);
+    const int n = std::snprintf(buf, sizeof(buf), "%04d-%02d-%02d", utc.tm_year + 1900,
+                                utc.tm_mon + 1, utc.tm_mday);
     return n > 0 ? std::string(buf, static_cast<std::size_t>(n)) : std::string{};
 }
 
@@ -273,27 +266,20 @@ std::int64_t current_process_id() noexcept {
 #endif
 }
 
-ActionLogger::ActionLogger(
-    std::filesystem::path log_dir,
-    int retention_days,
-    SystemClockFn clock_fn)
-    : log_dir_(std::move(log_dir)),
-      retention_days_(retention_days),
+ActionLogger::ActionLogger(std::filesystem::path log_dir, int retention_days,
+                           SystemClockFn clock_fn)
+    : log_dir_(std::move(log_dir)), retention_days_(retention_days),
       clock_fn_(std::move(clock_fn)) {
     if (!clock_fn_) {
         clock_fn_ = []() { return std::chrono::system_clock::now(); };
     }
 }
 
-std::string ActionLogger::format_entry(
-    std::string_view ts_iso8601,
-    std::int64_t pid,
-    std::string_view tool_name,
-    std::string_view args_json,
-    bool ok,
-    std::int64_t duration_ms,
-    std::string_view error_code,
-    std::string_view error_message) {
+std::string ActionLogger::format_entry(std::string_view ts_iso8601, std::int64_t pid,
+                                       std::string_view tool_name, std::string_view args_json,
+                                       bool ok, std::int64_t duration_ms,
+                                       std::string_view error_code,
+                                       std::string_view error_message) {
     const std::string redacted_args = redact_tool_args(tool_name, args_json);
     std::string line;
     line.reserve(128 + redacted_args.size());
@@ -323,18 +309,14 @@ std::string ActionLogger::format_entry(
     return line;
 }
 
-void ActionLogger::record(
-    std::string_view tool_name,
-    std::string_view args_json,
-    bool ok,
-    std::int64_t duration_ms,
-    std::string_view error_code,
-    std::string_view error_message) {
+void ActionLogger::record(std::string_view tool_name, std::string_view args_json, bool ok,
+                          std::int64_t duration_ms, std::string_view error_code,
+                          std::string_view error_message) {
     const auto now = clock_fn_();
     const std::string ts = format_utc_timestamp(now);
     const std::string ymd = format_utc_ymd(now);
-    const std::string line = format_entry(
-        ts, current_process_id(), tool_name, args_json, ok, duration_ms, error_code, error_message);
+    const std::string line = format_entry(ts, current_process_id(), tool_name, args_json, ok,
+                                          duration_ms, error_code, error_message);
 
     std::lock_guard<std::mutex> lock(mutex_);
     std::error_code ec;
@@ -355,4 +337,4 @@ void ActionLogger::record(
     ofs.flush();
 }
 
-}  // namespace autogui
+} // namespace autogui

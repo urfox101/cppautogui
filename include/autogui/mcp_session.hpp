@@ -42,7 +42,7 @@ struct CaptureProof {
 };
 
 class OverlayNotice {
-public:
+  public:
     OverlayNotice() = default;
     explicit OverlayNotice(std::string_view initial_message);
 
@@ -58,7 +58,7 @@ public:
     [[nodiscard]] bool is_active() const noexcept { return active_; }
     [[nodiscard]] const std::string& message() const noexcept { return message_; }
 
-private:
+  private:
     bool active_{false};
     std::string message_;
 #ifdef _WIN32
@@ -67,7 +67,7 @@ private:
 };
 
 class ScreensaverLease {
-public:
+  public:
     using HookFn = std::function<void()>;
 
     ScreensaverLease() = default;
@@ -86,7 +86,7 @@ public:
     [[nodiscard]] std::uint64_t pause_count() const noexcept { return pause_count_; }
     [[nodiscard]] std::string status_json() const;
 
-private:
+  private:
     bool paused_{false};
     std::uint64_t pause_count_{0};
     HookFn on_pause_;
@@ -94,11 +94,11 @@ private:
 };
 
 class McpSession {
-public:
+  public:
     using SteadyClockFn = std::function<std::chrono::steady_clock::time_point()>;
 
     class DepthGuard {
-    public:
+      public:
         explicit DepthGuard(std::size_t& depth, std::size_t max_depth = kMaxRunNestingDepth);
 
         DepthGuard(const DepthGuard&) = delete;
@@ -107,15 +107,12 @@ public:
         DepthGuard& operator=(DepthGuard&&) = delete;
         ~DepthGuard() noexcept;
 
-    private:
+      private:
         std::size_t* depth_{nullptr};
     };
 
-    McpSession(
-        AutoGui& gui,
-        stop::StopLatch& stop_latch,
-        ActionLogger* logger = nullptr,
-        SteadyClockFn clock_fn = {});
+    McpSession(AutoGui& gui, stop::StopLatch& stop_latch, ActionLogger* logger = nullptr,
+               SteadyClockFn clock_fn = {});
 
     McpSession(const McpSession&) = delete;
     McpSession& operator=(const McpSession&) = delete;
@@ -123,15 +120,13 @@ public:
     McpSession& operator=(McpSession&&) = delete;
     ~McpSession() = default;
 
-    [[nodiscard]] std::string call_tool(
-        std::string_view tool_name,
-        std::string_view args_json = "{}",
-        const mcp::CancelToken* cancel_token = nullptr);
+    [[nodiscard]] std::string call_tool(std::string_view tool_name,
+                                        std::string_view args_json = "{}",
+                                        const mcp::CancelToken* cancel_token = nullptr);
 
     [[nodiscard]] static bool is_forbidden_stop_hotkey(const std::vector<std::string>& keys);
-    [[nodiscard]] static bool is_mutating_tool(
-        std::string_view tool_name,
-        std::string_view args_json = "{}");
+    [[nodiscard]] static bool is_mutating_tool(std::string_view tool_name,
+                                               std::string_view args_json = "{}");
 
     void invalidate_capture_proof() noexcept;
 
@@ -146,16 +141,13 @@ public:
         return screensaver_;
     }
 
-private:
-    std::string dispatch_tool(
-        std::string_view tool_name,
-        std::string_view args_json,
-        const mcp::CancelToken* cancel_token);
+  private:
+    std::string dispatch_tool(std::string_view tool_name, std::string_view args_json,
+                              const mcp::CancelToken* cancel_token);
 
     void ensure_not_cancelled(const mcp::CancelToken* cancel_token) const;
-    void ensure_not_stopped_for_mutation(
-        std::string_view tool_name,
-        std::string_view args_json) const;
+    void ensure_not_stopped_for_mutation(std::string_view tool_name,
+                                         std::string_view args_json) const;
     CaptureProof consume_capture_proof(std::string_view args_json);
 
     std::string handle_session_status();
@@ -168,13 +160,10 @@ private:
     std::string handle_scroll(std::string_view args_json);
     std::string handle_type_text(std::string_view args_json);
     std::string handle_hotkey(std::string_view args_json);
-    std::string handle_wait_change(
-        std::string_view args_json,
-        const mcp::CancelToken* cancel_token);
+    std::string handle_wait_change(std::string_view args_json,
+                                   const mcp::CancelToken* cancel_token);
     std::string handle_screensaver(std::string_view args_json);
-    std::string handle_run(
-        std::string_view args_json,
-        const mcp::CancelToken* cancel_token);
+    std::string handle_run(std::string_view args_json, const mcp::CancelToken* cancel_token);
 
     AutoGui& gui_;
     stop::StopLatch& stop_latch_;
@@ -188,4 +177,4 @@ private:
     ScreensaverLease screensaver_;
 };
 
-}  // namespace autogui
+} // namespace autogui

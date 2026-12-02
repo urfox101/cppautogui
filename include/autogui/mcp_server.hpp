@@ -19,7 +19,7 @@ constexpr std::string_view kProtocolVersion = "2025-11-25";
 
 /// Lock-free per-request cancellation token (avoids mutex contention during hot polling).
 class CancelToken {
-public:
+  public:
     CancelToken() : flag_(std::make_shared<std::atomic<bool>>(false)) {}
     explicit CancelToken(std::shared_ptr<std::atomic<bool>> flag) : flag_(std::move(flag)) {}
 
@@ -28,16 +28,15 @@ public:
         return flag_->load(std::memory_order_acquire);
     }
 
-private:
+  private:
     std::shared_ptr<std::atomic<bool>> flag_;
 };
 
-using ToolHandler =
-    std::function<std::string(std::string_view tool_name, std::string_view arguments_json,
-                              const CancelToken& cancel)>;
+using ToolHandler = std::function<std::string(
+    std::string_view tool_name, std::string_view arguments_json, const CancelToken& cancel)>;
 
 class Server {
-public:
+  public:
     explicit Server(ToolHandler handler);
 
     /// Handles a single newline-delimited JSON-RPC 2.0 request line.
@@ -57,7 +56,7 @@ public:
     [[nodiscard]] static std::optional<std::string> extract_json_id(std::string_view json);
     [[nodiscard]] static std::string json_escape(std::string_view text);
 
-private:
+  private:
     ToolHandler handler_;
     bool initialized_{false};
     bool ready_{false};
@@ -65,4 +64,4 @@ private:
     std::unordered_map<std::string, CancelToken> pending_;
 };
 
-}  // namespace autogui::mcp
+} // namespace autogui::mcp

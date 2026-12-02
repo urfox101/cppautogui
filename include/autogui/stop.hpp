@@ -9,7 +9,7 @@ namespace autogui::stop {
 [[nodiscard]] bool chord_down() noexcept;
 
 class StopLatch {
-public:
+  public:
     StopLatch();
     ~StopLatch() noexcept;
 
@@ -23,7 +23,7 @@ public:
     [[nodiscard]] bool tripped() const noexcept;
     void check() const;
 
-private:
+  private:
     struct State {
         std::atomic<bool> tripped{false};
         std::atomic<bool> started{false};
@@ -33,4 +33,4 @@ private:
     std::jthread poller_;
 };
 
-}  // namespace autogui::stop
+} // namespace autogui::stop

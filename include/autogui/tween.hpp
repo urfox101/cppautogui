@@ -16,5 +16,5 @@ namespace tweens {
 [[nodiscard]] double ease_out_cubic(double t) noexcept;
 [[nodiscard]] double ease_in_out_cubic(double t) noexcept;
 
-}  // namespace tweens
-}  // namespace autogui
+} // namespace tweens
+} // namespace autogui

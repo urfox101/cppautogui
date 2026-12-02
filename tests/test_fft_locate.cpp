@@ -63,11 +63,12 @@ int main() {
         auto hay = Screenshot::solid(256, 192, Rgb{0, 0, 0});
         for (int y = 0; y < 192; ++y) {
             for (int x = 0; x < 256; ++x) {
-                hay.set_pixel(x, y, Rgb{
-                    static_cast<std::uint8_t>(dist(rng)),
-                    static_cast<std::uint8_t>(dist(rng)),
-                    static_cast<std::uint8_t>(dist(rng)),
-                });
+                hay.set_pixel(x, y,
+                              Rgb{
+                                  static_cast<std::uint8_t>(dist(rng)),
+                                  static_cast<std::uint8_t>(dist(rng)),
+                                  static_cast<std::uint8_t>(dist(rng)),
+                              });
             }
         }
         auto needle = Screenshot::solid(16, 16, Rgb{0, 0, 0});
@@ -79,11 +80,13 @@ int main() {
                     static_cast<std::uint8_t>(((x ^ y) * 13) % 256),
                 };
                 needle.set_pixel(x, y, px);
-                hay.set_pixel(113 + x, 79 + y, Rgb{
-                    static_cast<std::uint8_t>(std::clamp(static_cast<int>(px.r) + ((x % 3) - 1), 0, 255)),
-                    px.g,
-                    px.b,
-                });
+                hay.set_pixel(113 + x, 79 + y,
+                              Rgb{
+                                  static_cast<std::uint8_t>(
+                                      std::clamp(static_cast<int>(px.r) + ((x % 3) - 1), 0, 255)),
+                                  px.g,
+                                  px.b,
+                              });
             }
         }
         const auto hits = locate_confidence_fft(hay, needle, false, 0.98);
@@ -111,9 +114,8 @@ int main() {
         auto needle = Screenshot::solid(8, 8, Rgb{40, 50, 60});
         bool stopped = false;
         try {
-            (void)locate_confidence_fft(hay, needle, true, 0.9, [] {
-                throw Error(ErrorCode::Stopped, "aborted");
-            });
+            (void)locate_confidence_fft(hay, needle, true, 0.9,
+                                        [] { throw Error(ErrorCode::Stopped, "aborted"); });
         } catch (const Error& e) {
             stopped = (e.code() == ErrorCode::Stopped);
         }

@@ -17,4 +17,4 @@ struct FrameDiff {
 [[nodiscard]] FrameDiff diff_frames(const Screenshot& a, const Screenshot& b,
                                     std::uint8_t tolerance = 0);
 
-}  // namespace autogui
+} // namespace autogui

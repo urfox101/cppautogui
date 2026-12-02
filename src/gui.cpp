@@ -26,8 +26,8 @@ AutoGui::AutoGui() : AutoGui(make_default_backend()) {}
 
 AutoGui::AutoGui(std::unique_ptr<Backend> backend)
     : backend_(std::move(backend)),
-      settings_(Settings::for_screen(backend_->screen_size().width,
-                                     backend_->screen_size().height)) {}
+      settings_(
+          Settings::for_screen(backend_->screen_size().width, backend_->screen_size().height)) {}
 
 AutoGui::AutoGui(std::unique_ptr<Backend> backend, Settings settings)
     : backend_(std::move(backend)), settings_(std::move(settings)) {}
@@ -223,4 +223,4 @@ Screenshot AutoGui::screenshot(std::optional<Rect> region) const {
     return shot;
 }
 
-}  // namespace autogui
+} // namespace autogui

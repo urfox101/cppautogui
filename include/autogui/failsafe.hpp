@@ -8,4 +8,4 @@ namespace autogui::failsafe {
 [[nodiscard]] bool triggered(const Settings& settings, Point pos) noexcept;
 void check(const Settings& settings, Point pos);
 
-}  // namespace autogui::failsafe
+} // namespace autogui::failsafe

@@ -56,7 +56,7 @@ int main() {
     runner.run("stop_latch_trip_and_arm", [] {
         stop::StopLatch latch;
         latch.arm();
-        latch.arm();  // idempotent
+        latch.arm(); // idempotent
         EXPECT_TRUE(!latch.tripped());
         latch.trip();
         EXPECT_TRUE(latch.tripped());

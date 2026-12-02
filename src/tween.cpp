@@ -6,7 +6,7 @@ namespace autogui::tweens {
 
 namespace {
 [[nodiscard]] constexpr double clamp01(double t) noexcept { return std::clamp(t, 0.0, 1.0); }
-}  // namespace
+} // namespace
 
 double linear(double t) noexcept { return clamp01(t); }
 
@@ -49,4 +49,4 @@ double ease_in_out_cubic(double t) noexcept {
     return 0.5 * (t * t * t + 2.0);
 }
 
-}  // namespace autogui::tweens
+} // namespace autogui::tweens

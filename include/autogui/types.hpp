@@ -57,7 +57,7 @@ enum class ScrollDirection {
 };
 
 class Screenshot {
-public:
+  public:
     Screenshot() = default;
     Screenshot(std::uint32_t width, std::uint32_t height, std::vector<std::uint8_t> pixels);
 
@@ -76,10 +76,10 @@ public:
 
     bool operator==(const Screenshot&) const noexcept = default;
 
-private:
+  private:
     std::uint32_t width_{0};
     std::uint32_t height_{0};
     std::vector<std::uint8_t> pixels_{};
 };
 
-}  // namespace autogui
+} // namespace autogui

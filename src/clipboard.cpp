@@ -20,7 +20,7 @@ namespace autogui::clipboard {
 namespace {
 
 class ClipboardGuard {
-public:
+  public:
     ClipboardGuard() {
         for (int attempt = 0; attempt < 5; ++attempt) {
             if (OpenClipboard(nullptr) != 0) {
@@ -39,7 +39,7 @@ public:
 };
 
 class GlobalLockGuard {
-public:
+  public:
     explicit GlobalLockGuard(HGLOBAL handle) : handle_(handle), ptr_(GlobalLock(handle)) {
         if (ptr_ == nullptr) {
             throw Error(ErrorCode::Clipboard, "GlobalLock failed");
@@ -55,12 +55,12 @@ public:
     GlobalLockGuard(const GlobalLockGuard&) = delete;
     GlobalLockGuard& operator=(const GlobalLockGuard&) = delete;
 
-private:
+  private:
     HGLOBAL handle_{nullptr};
     void* ptr_{nullptr};
 };
 
-}  // namespace
+} // namespace
 
 std::optional<std::string> get_text() {
     // Open clipboard BEFORE checking IsClipboardFormatAvailable to prevent TOCTOU race.
@@ -82,8 +82,8 @@ std::optional<std::string> get_text() {
     if (len == 0) {
         return std::string{};
     }
-    const int utf8_len = WideCharToMultiByte(
-        CP_UTF8, 0, wide, static_cast<int>(len), nullptr, 0, nullptr, nullptr);
+    const int utf8_len =
+        WideCharToMultiByte(CP_UTF8, 0, wide, static_cast<int>(len), nullptr, 0, nullptr, nullptr);
     if (utf8_len <= 0) {
         throw Error(ErrorCode::Clipboard, "WideCharToMultiByte failed");
     }
@@ -96,8 +96,8 @@ std::optional<std::string> get_text() {
 void set_text(std::string_view utf8) {
     int wide_len = 0;
     if (!utf8.empty()) {
-        wide_len = MultiByteToWideChar(CP_UTF8, 0, utf8.data(), static_cast<int>(utf8.size()),
-                                       nullptr, 0);
+        wide_len =
+            MultiByteToWideChar(CP_UTF8, 0, utf8.data(), static_cast<int>(utf8.size()), nullptr, 0);
         if (wide_len <= 0) {
             throw Error(ErrorCode::InvalidArgument, "invalid UTF-8 text");
         }
@@ -138,4 +138,4 @@ void set_text(std::string_view) {
 }
 #endif
 
-}  // namespace autogui::clipboard
+} // namespace autogui::clipboard

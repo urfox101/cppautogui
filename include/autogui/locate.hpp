@@ -18,16 +18,14 @@ struct LocateOptions {
 
 using CheckCallback = std::function<void()>;
 
-[[nodiscard]] std::vector<Rect> locate_all_in(const Screenshot& haystack,
-                                              const Screenshot& needle,
+[[nodiscard]] std::vector<Rect> locate_all_in(const Screenshot& haystack, const Screenshot& needle,
                                               const LocateOptions& options = {},
                                               const CheckCallback& check = {});
 
-[[nodiscard]] std::optional<Rect> locate_in(const Screenshot& haystack,
-                                            const Screenshot& needle,
+[[nodiscard]] std::optional<Rect> locate_in(const Screenshot& haystack, const Screenshot& needle,
                                             const LocateOptions& options = {},
                                             const CheckCallback& check = {});
 
 [[nodiscard]] std::optional<Point> first_center(const std::vector<Rect>& hits) noexcept;
 
-}  // namespace autogui
+} // namespace autogui

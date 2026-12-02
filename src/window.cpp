@@ -97,7 +97,7 @@ BOOL CALLBACK enum_windows_proc(HWND hwnd, LPARAM lparam) noexcept {
     return TRUE;
 }
 
-}  // namespace
+} // namespace
 
 std::string Window::title() const {
     HWND hwnd = ensure_hwnd(hwnd_, process_id_, thread_id_);
@@ -130,8 +130,12 @@ Rect Window::box_rect() const {
     return *r;
 }
 
-bool Window::is_minimized() const { return IsIconic(ensure_hwnd(hwnd_, process_id_, thread_id_)) != 0; }
-bool Window::is_maximized() const { return IsZoomed(ensure_hwnd(hwnd_, process_id_, thread_id_)) != 0; }
+bool Window::is_minimized() const {
+    return IsIconic(ensure_hwnd(hwnd_, process_id_, thread_id_)) != 0;
+}
+bool Window::is_maximized() const {
+    return IsZoomed(ensure_hwnd(hwnd_, process_id_, thread_id_)) != 0;
+}
 bool Window::is_active() const {
     return GetForegroundWindow() == ensure_hwnd(hwnd_, process_id_, thread_id_);
 }
@@ -269,4 +273,4 @@ std::optional<Window> Window::active_window(const WindowSettings&) {
 }
 #endif
 
-}  // namespace autogui
+} // namespace autogui

@@ -8,18 +8,16 @@ namespace autogui::keys {
 
 namespace {
 constexpr std::array<std::string_view, 55> kNamedKeys = {
-    "enter",      "tab",         "space",      "backspace", "delete",     "esc",
-    "up",         "down",        "left",       "right",     "home",       "end",
-    "pageup",     "pagedown",    "shift",      "shiftright","ctrl",       "ctrlright",
-    "alt",        "altright",    "meta",       "capslock",  "numlock",    "scrolllock",
-    "printscreen","insert",      "pause",      "sleep",     "volumedown", "volumeup",
-    "volumemute", "f1",          "f2",         "f3",        "f4",         "f5",
-    "f6",         "f7",          "f8",         "f9",        "f10",        "f11",
-    "f12",        "f13",         "f14",        "f15",       "f16",        "f17",
-    "f18",        "f19",         "f20",        "f21",       "f22",        "f23",
-    "f24",
+    "enter",      "tab",        "space",      "backspace",   "delete", "esc",      "up",
+    "down",       "left",       "right",      "home",        "end",    "pageup",   "pagedown",
+    "shift",      "shiftright", "ctrl",       "ctrlright",   "alt",    "altright", "meta",
+    "capslock",   "numlock",    "scrolllock", "printscreen", "insert", "pause",    "sleep",
+    "volumedown", "volumeup",   "volumemute", "f1",          "f2",     "f3",       "f4",
+    "f5",         "f6",         "f7",         "f8",          "f9",     "f10",      "f11",
+    "f12",        "f13",        "f14",        "f15",         "f16",    "f17",      "f18",
+    "f19",        "f20",        "f21",        "f22",         "f23",    "f24",
 };
-}  // namespace
+} // namespace
 
 bool is_known(std::string_view canonical) noexcept {
     if (canonical.size() == 1) {
@@ -58,8 +56,8 @@ std::optional<std::string> normalize(std::string_view name) {
         mapped = "enter";
     } else if (mapped == "escape") {
         mapped = "esc";
-    } else if (mapped == "command" || mapped == "cmd" || mapped == "win" ||
-               mapped == "windows" || mapped == "super") {
+    } else if (mapped == "command" || mapped == "cmd" || mapped == "win" || mapped == "windows" ||
+               mapped == "super") {
         mapped = "meta";
     } else if (mapped == "control") {
         mapped = "ctrl";
@@ -77,4 +75,4 @@ std::optional<std::string> normalize(std::string_view name) {
     return std::nullopt;
 }
 
-}  // namespace autogui::keys
+} // namespace autogui::keys

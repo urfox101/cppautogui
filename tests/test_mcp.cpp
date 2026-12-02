@@ -11,33 +11,35 @@ int main() {
     runner.run("mcp_handshake_and_tools_list", [] {
         Server server([](std::string_view name, std::string_view, const CancelToken&) {
             if (name == "cursor_position") {
-                return std::string{"{\"content\":[{\"type\":\"text\",\"text\":\"ok\"}],\"isError\":false}"};
+                return std::string{
+                    "{\"content\":[{\"type\":\"text\",\"text\":\"ok\"}],\"isError\":false}"};
             }
             throw autogui::Error(autogui::ErrorCode::InvalidArgument, "unknown");
         });
 
         // Calling tools/list before initialize must fail with -32002
-        const auto early = server.handle_line(
-            R"({"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}})");
+        const auto early =
+            server.handle_line(R"({"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}})");
         EXPECT_TRUE(early.has_value());
         EXPECT_TRUE(early->find("-32002") != std::string::npos);
 
         // Initialize with UTF-8 BOM stripped
-        const auto init = server.handle_line(
-            "\xEF\xBB\xBF" R"({"jsonrpc":"2.0","id":2,"method":"initialize","params":{}})");
+        const auto init =
+            server.handle_line("\xEF\xBB\xBF"
+                               R"({"jsonrpc":"2.0","id":2,"method":"initialize","params":{}})");
         EXPECT_TRUE(init.has_value());
         EXPECT_TRUE(init->find("cppautogui-control") != std::string::npos);
         EXPECT_TRUE(server.is_initialized());
         EXPECT_TRUE(!server.is_ready());
 
         // Notification produces no reply and marks server ready
-        const auto notif = server.handle_line(
-            R"({"jsonrpc":"2.0","method":"notifications/initialized"})");
+        const auto notif =
+            server.handle_line(R"({"jsonrpc":"2.0","method":"notifications/initialized"})");
         EXPECT_TRUE(!notif.has_value());
         EXPECT_TRUE(server.is_ready());
 
-        const auto list = server.handle_line(
-            R"({"jsonrpc":"2.0","id":3,"method":"tools/list","params":{}})");
+        const auto list =
+            server.handle_line(R"({"jsonrpc":"2.0","id":3,"method":"tools/list","params":{}})");
         EXPECT_TRUE(list.has_value());
         EXPECT_TRUE(list->find("cursor_position") != std::string::npos);
     });
@@ -62,8 +64,8 @@ int main() {
         Server server([](std::string_view, std::string_view, const CancelToken&) {
             return std::string{"{\"content\":[],\"isError\":false}"};
         });
-        std::istringstream in(
-            R"({"jsonrpc":"2.0","id":1,"method":"ping"})" "\n");
+        std::istringstream in(R"({"jsonrpc":"2.0","id":1,"method":"ping"})"
+                              "\n");
         std::ostringstream out;
         server.run_stdio(in, out);
         EXPECT_TRUE(out.str().find("\"result\":{}") != std::string::npos);

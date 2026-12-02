@@ -18,13 +18,20 @@ std::string_view strip_bom(std::string_view line) noexcept {
 }
 
 std::string_view trim(std::string_view s) noexcept {
-    while (!s.empty() && std::isspace(static_cast<unsigned char>(s.front()))) {
+    while (!s.empty() && std::isspace(static_cast<unsigned char>(s.front())) != 0) {
         s.remove_prefix(1);
     }
-    while (!s.empty() && std::isspace(static_cast<unsigned char>(s.back()))) {
+    while (!s.empty() && std::isspace(static_cast<unsigned char>(s.back())) != 0) {
         s.remove_suffix(1);
     }
     return s;
+}
+
+std::size_t skip_ws(std::string_view s, std::size_t i) noexcept {
+    while (i < s.size() && std::isspace(static_cast<unsigned char>(s[i])) != 0) {
+        ++i;
+    }
+    return i;
 }
 
 std::string rpc_error(std::string_view id_raw, int code, std::string_view message) {
@@ -40,51 +47,154 @@ std::string rpc_result(std::string_view id_raw, std::string_view result_json) {
     return oss.str();
 }
 
-std::size_t find_key_value_start(std::string_view json, std::string_view key) noexcept {
-    const std::string needle = "\"" + std::string{key} + "\"";
-    std::size_t pos = 0;
-    while ((pos = json.find(needle, pos)) != std::string_view::npos) {
-        std::size_t cur = pos + needle.size();
-        while (cur < json.size() && std::isspace(static_cast<unsigned char>(json[cur]))) {
-            ++cur;
-        }
-        if (cur < json.size() && json[cur] == ':') {
-            ++cur;
-            while (cur < json.size() && std::isspace(static_cast<unsigned char>(json[cur]))) {
-                ++cur;
+/// Lexical JSON key scanner that never matches inside string values (no -Wrestrict concat).
+std::size_t find_key_value_start(std::string_view json, std::string_view key,
+                                 bool top_level_only = false) noexcept {
+    std::size_t i = skip_ws(json, 0);
+    if (i >= json.size() || json[i] != '{') {
+        return std::string_view::npos;
+    }
+    int depth = 0;
+    bool in_str = false;
+    bool esc = false;
+    while (i < json.size()) {
+        const char c = json[i];
+        if (in_str) {
+            if (esc) {
+                esc = false;
+            } else if (c == '\\') {
+                esc = true;
+            } else if (c == '"') {
+                in_str = false;
             }
-            return cur;
+            ++i;
+            continue;
         }
-        pos += needle.size();
+        if (c == '{' || c == '[') {
+            ++depth;
+            ++i;
+            continue;
+        }
+        if (c == '}' || c == ']') {
+            --depth;
+            ++i;
+            continue;
+        }
+        if (c == '"' && (!top_level_only || depth == 1)) {
+            const std::size_t key_start = i + 1;
+            ++i;
+            bool k_esc = false;
+            while (i < json.size()) {
+                const char kc = json[i];
+                if (k_esc) {
+                    k_esc = false;
+                } else if (kc == '\\') {
+                    k_esc = true;
+                } else if (kc == '"') {
+                    break;
+                }
+                ++i;
+            }
+            if (i >= json.size()) {
+                return std::string_view::npos;
+            }
+            const std::string_view found = json.substr(key_start, i - key_start);
+            ++i;
+            const std::size_t after_ws = skip_ws(json, i);
+            if (after_ws < json.size() && json[after_ws] == ':') {
+                const std::size_t val_start = skip_ws(json, after_ws + 1);
+                if (found == key) {
+                    return val_start;
+                }
+                i = after_ws + 1;
+                continue;
+            }
+            continue;
+        }
+        if (c == '"') {
+            in_str = true;
+        }
+        ++i;
     }
     return std::string_view::npos;
 }
 
-}  // namespace
+std::string extract_json_object(std::string_view json, std::string_view key) {
+    const std::size_t start = find_key_value_start(json, key, false);
+    if (start == std::string_view::npos || start >= json.size() || json[start] != '{') {
+        return "{}";
+    }
+    int depth = 0;
+    bool in_str = false;
+    bool esc = false;
+    for (std::size_t i = start; i < json.size(); ++i) {
+        const char c = json[i];
+        if (in_str) {
+            if (esc) {
+                esc = false;
+            } else if (c == '\\') {
+                esc = true;
+            } else if (c == '"') {
+                in_str = false;
+            }
+        } else if (c == '"') {
+            in_str = true;
+        } else if (c == '{') {
+            ++depth;
+        } else if (c == '}') {
+            --depth;
+            if (depth == 0) {
+                return std::string{json.substr(start, i - start + 1)};
+            }
+        }
+    }
+    return "{}";
+}
+
+constexpr std::string_view kToolsListJson =
+    "{\"tools\":["
+    "{\"name\":\"session_status\",\"description\":\"Inspect session stop/capture/screensaver "
+    "state\"},"
+    "{\"name\":\"cursor_position\",\"description\":\"Read cursor coordinates\"},"
+    "{\"name\":\"screen_size\",\"description\":\"Read primary monitor size\"},"
+    "{\"name\":\"capture\",\"description\":\"Capture screen and issue a single-use capture_id\"},"
+    "{\"name\":\"click_at\",\"description\":\"Click image-relative coordinates with a "
+    "capture_id\"},"
+    "{\"name\":\"pointer_move\",\"description\":\"Move pointer using a capture_id\"},"
+    "{\"name\":\"drag\",\"description\":\"Drag between two coordinates using a capture_id\"},"
+    "{\"name\":\"scroll\",\"description\":\"Scroll wheel using a capture_id\"},"
+    "{\"name\":\"type_text\",\"description\":\"Type UTF-8 text (redacted in action logs)\"},"
+    "{\"name\":\"hotkey\",\"description\":\"Press key chord (blocks Ctrl+Alt+F12)\"},"
+    "{\"name\":\"wait_change\",\"description\":\"Wait for pixels to change on screen\"},"
+    "{\"name\":\"screensaver\",\"description\":\"Query, pause, or resume screensaver lease\"},"
+    "{\"name\":\"run\",\"description\":\"Run up to 8 sequential tool steps supporting $last\"}"
+    "]}";
+
+} // namespace
 
 std::string Server::json_escape(std::string_view text) {
     std::string out;
     out.reserve(text.size());
     for (char ch : text) {
         switch (ch) {
-            case '"':
-                out += "\\\"";
-                break;
-            case '\\':
-                out += "\\\\";
-                break;
-            case '\n':
-                out += "\\n";
-                break;
-            case '\r':
-                out += "\\r";
-                break;
-            case '\t':
-                out += "\\t";
-                break;
-            default:
-                out.push_back(ch);
-                break;
+        case '"':
+            out += "\\\"";
+            break;
+        case '\\':
+            out += "\\\\";
+            break;
+        case '\n':
+            out += "\\n";
+            break;
+        case '\r':
+            out += "\\r";
+            break;
+        case '\t':
+            out += "\\t";
+            break;
+        default:
+            out.push_back(ch);
+            break;
         }
     }
     return out;
@@ -92,7 +202,7 @@ std::string Server::json_escape(std::string_view text) {
 
 std::optional<std::string> Server::extract_json_string(std::string_view json,
                                                        std::string_view key) {
-    const std::size_t start = find_key_value_start(json, key);
+    const std::size_t start = find_key_value_start(json, key, false);
     if (start == std::string_view::npos || start >= json.size() || json[start] != '"') {
         return std::nullopt;
     }
@@ -102,18 +212,18 @@ std::optional<std::string> Server::extract_json_string(std::string_view json,
         const char ch = json[i];
         if (escaped) {
             switch (ch) {
-                case 'n':
-                    out.push_back('\n');
-                    break;
-                case 'r':
-                    out.push_back('\r');
-                    break;
-                case 't':
-                    out.push_back('\t');
-                    break;
-                default:
-                    out.push_back(ch);
-                    break;
+            case 'n':
+                out.push_back('\n');
+                break;
+            case 'r':
+                out.push_back('\r');
+                break;
+            case 't':
+                out.push_back('\t');
+                break;
+            default:
+                out.push_back(ch);
+                break;
             }
             escaped = false;
         } else if (ch == '\\') {
@@ -128,7 +238,7 @@ std::optional<std::string> Server::extract_json_string(std::string_view json,
 }
 
 std::optional<std::string> Server::extract_json_id(std::string_view json) {
-    const std::size_t start = find_key_value_start(json, "id");
+    const std::size_t start = find_key_value_start(json, "id", true);
     if (start == std::string_view::npos || start >= json.size()) {
         return std::nullopt;
     }
@@ -151,7 +261,7 @@ std::optional<std::string> Server::extract_json_id(std::string_view json) {
     if (json[end] == '-') {
         ++end;
     }
-    while (end < json.size() && std::isdigit(static_cast<unsigned char>(json[end]))) {
+    while (end < json.size() && std::isdigit(static_cast<unsigned char>(json[end])) != 0) {
         ++end;
     }
     if (end > start) {
@@ -182,7 +292,6 @@ std::optional<std::string> Server::handle_line(std::string_view raw_line,
         return rpc_error(id.value_or("null"), -32600, "Invalid JSON-RPC request");
     }
 
-    // Notifications (no id) never return a response.
     if (!id) {
         if (*method == "notifications/initialized" && initialized_) {
             ready_ = true;
@@ -209,7 +318,7 @@ std::optional<std::string> Server::handle_line(std::string_view raw_line,
         std::ostringstream oss;
         oss << "{\"protocolVersion\":\"" << kProtocolVersion
             << "\",\"capabilities\":{\"tools\":{\"listChanged\":false}},"
-            << "\"serverInfo\":{\"name\":\"cppautogui-control\",\"version\":\"0.3.1\"}}";
+            << "\"serverInfo\":{\"name\":\"cppautogui-control\",\"version\":\"0.3.2\"}}";
         return rpc_result(*id, oss.str());
     }
 
@@ -218,10 +327,7 @@ std::optional<std::string> Server::handle_line(std::string_view raw_line,
     }
 
     if (*method == "tools/list") {
-        return rpc_result(
-            *id,
-            "{\"tools\":[{\"name\":\"cursor_position\",\"description\":\"Read cursor coordinates\"},"
-            "{\"name\":\"screen_size\",\"description\":\"Read primary monitor size\"}]}");
+        return rpc_result(*id, kToolsListJson);
     }
 
     if (*method == "tools/call") {
@@ -233,8 +339,9 @@ std::optional<std::string> Server::handle_line(std::string_view raw_line,
             return rpc_result(
                 *id, "{\"content\":[{\"type\":\"text\",\"text\":\"cancelled\"}],\"isError\":true}");
         }
+        const std::string arguments_json = extract_json_object(line, "arguments");
         try {
-            const std::string output = handler_(*tool_name, line, cancel);
+            const std::string output = handler_(*tool_name, arguments_json, cancel);
             return rpc_result(*id, output);
         } catch (const Error& e) {
             std::ostringstream oss;
@@ -264,4 +371,4 @@ void Server::run_stdio(std::istream& in, std::ostream& out) {
     }
 }
 
-}  // namespace autogui::mcp
+} // namespace autogui::mcp

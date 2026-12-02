@@ -8,14 +8,15 @@
 #include <utility>
 
 #include "autogui/error.hpp"
+#include "autogui/fft_locate.hpp"
 
 namespace autogui {
 
 namespace {
 
 [[nodiscard]] inline std::uint8_t luma(const std::uint8_t* rgb) noexcept {
-    return static_cast<std::uint8_t>(
-        (299U * rgb[0] + 587U * rgb[1] + 114U * rgb[2] + 500U) / 1000U);
+    return static_cast<std::uint8_t>((299U * rgb[0] + 587U * rgb[1] + 114U * rgb[2] + 500U) /
+                                     1000U);
 }
 
 [[nodiscard]] bool overlaps(Rect a, Rect b) noexcept {
@@ -112,8 +113,8 @@ namespace {
     return dot / std::sqrt(var_h * var_n);
 }
 
-[[nodiscard]] bool exact_match_at(const Screenshot& hay, const Screenshot& needle,
-                                  std::uint32_t ox, std::uint32_t oy, bool gray) noexcept {
+[[nodiscard]] bool exact_match_at(const Screenshot& hay, const Screenshot& needle, std::uint32_t ox,
+                                  std::uint32_t oy, bool gray) noexcept {
     const std::uint32_t nw = needle.width();
     const std::uint32_t nh = needle.height();
     const std::uint32_t hw = hay.width();
@@ -139,7 +140,7 @@ namespace {
     return true;
 }
 
-}  // namespace
+} // namespace
 
 std::vector<Rect> locate_all_in(const Screenshot& haystack, const Screenshot& needle,
                                 const LocateOptions& options, const CheckCallback& check) {
@@ -155,7 +156,8 @@ std::vector<Rect> locate_all_in(const Screenshot& haystack, const Screenshot& ne
     }
 
     const Screenshot cropped = options.region ? haystack.region(*options.region) : haystack;
-    const std::int32_t base_x = options.region ? std::max<std::int32_t>(0, options.region->left) : 0;
+    const std::int32_t base_x =
+        options.region ? std::max<std::int32_t>(0, options.region->left) : 0;
     const std::int32_t base_y = options.region ? std::max<std::int32_t>(0, options.region->top) : 0;
 
     if (needle.width() > cropped.width() || needle.height() > cropped.height()) {
@@ -166,12 +168,27 @@ std::vector<Rect> locate_all_in(const Screenshot& haystack, const Screenshot& ne
     const std::uint32_t rows = cropped.height() - needle.height() + 1U;
     const std::uint32_t step = options.step;
 
+    if (options.confidence && step == 1U) {
+        const std::uint64_t workload = static_cast<std::uint64_t>(cols) *
+                                       static_cast<std::uint64_t>(rows) *
+                                       static_cast<std::uint64_t>(needle.width()) *
+                                       static_cast<std::uint64_t>(needle.height());
+        if (workload > 2'000'000ULL) {
+            auto hits = locate_confidence_fft(cropped, needle, options.grayscale,
+                                              *options.confidence, check);
+            for (auto& r : hits) {
+                r.left += base_x;
+                r.top += base_y;
+            }
+            return hits;
+        }
+    }
+
     const std::size_t num_rows = (rows + step - 1U) / step;
     const unsigned hw_threads = std::max(1U, std::min(8U, std::thread::hardware_concurrency()));
-    const std::size_t threads =
-        (static_cast<std::size_t>(cols) * rows >= 16384U && num_rows >= 4U)
-            ? std::min<std::size_t>(hw_threads, num_rows)
-            : 1U;
+    const std::size_t threads = (static_cast<std::size_t>(cols) * rows >= 16384U && num_rows >= 4U)
+                                    ? std::min<std::size_t>(hw_threads, num_rows)
+                                    : 1U;
 
     using ScoredRect = std::pair<Rect, double>;
     std::vector<std::vector<ScoredRect>> bands(threads);
@@ -196,27 +213,24 @@ std::vector<Rect> locate_all_in(const Screenshot& haystack, const Screenshot& ne
                 if (options.confidence) {
                     const double score = ncc_score(cropped, needle, x, y, options.grayscale);
                     if (score + 1e-12 >= *options.confidence) {
-                        out.emplace_back(
-                            Rect{base_x + static_cast<std::int32_t>(x),
-                                 base_y + static_cast<std::int32_t>(y),
-                                 static_cast<std::int32_t>(needle.width()),
-                                 static_cast<std::int32_t>(needle.height())},
-                            score);
+                        out.emplace_back(Rect{base_x + static_cast<std::int32_t>(x),
+                                              base_y + static_cast<std::int32_t>(y),
+                                              static_cast<std::int32_t>(needle.width()),
+                                              static_cast<std::int32_t>(needle.height())},
+                                         score);
                     }
                 } else if (exact_match_at(cropped, needle, x, y, options.grayscale)) {
-                    out.emplace_back(
-                        Rect{base_x + static_cast<std::int32_t>(x),
-                             base_y + static_cast<std::int32_t>(y),
-                             static_cast<std::int32_t>(needle.width()),
-                             static_cast<std::int32_t>(needle.height())},
-                        1.0);
+                    out.emplace_back(Rect{base_x + static_cast<std::int32_t>(x),
+                                          base_y + static_cast<std::int32_t>(y),
+                                          static_cast<std::int32_t>(needle.width()),
+                                          static_cast<std::int32_t>(needle.height())},
+                                     1.0);
                 }
             }
         }
     };
 
-    const std::uint32_t band_rows =
-        static_cast<std::uint32_t>((rows + threads - 1U) / threads);
+    const std::uint32_t band_rows = static_cast<std::uint32_t>((rows + threads - 1U) / threads);
     std::exception_ptr caller_error;
     {
         std::vector<std::jthread> workers;
@@ -224,8 +238,7 @@ std::vector<Rect> locate_all_in(const Screenshot& haystack, const Screenshot& ne
         for (std::size_t b = 1; b < threads; ++b) {
             const std::uint32_t ys = static_cast<std::uint32_t>(b) * band_rows;
             const std::uint32_t ye = std::min(rows, ys + band_rows);
-            workers.emplace_back(
-                [&, b, ys, ye]() { run_band(b, ys, ye, false); });
+            workers.emplace_back([&, b, ys, ye]() { run_band(b, ys, ye, false); });
         }
         try {
             run_band(0, 0, std::min(rows, band_rows), true);
@@ -242,16 +255,15 @@ std::vector<Rect> locate_all_in(const Screenshot& haystack, const Screenshot& ne
         combined.insert(combined.end(), band.begin(), band.end());
     }
     if (options.confidence) {
-        std::sort(combined.begin(), combined.end(),
-                  [](const ScoredRect& a, const ScoredRect& b) {
-                      if (a.second != b.second) {
-                          return a.second > b.second;
-                      }
-                      if (a.first.top != b.first.top) {
-                          return a.first.top < b.first.top;
-                      }
-                      return a.first.left < b.first.left;
-                  });
+        std::sort(combined.begin(), combined.end(), [](const ScoredRect& a, const ScoredRect& b) {
+            if (a.second != b.second) {
+                return a.second > b.second;
+            }
+            if (a.first.top != b.first.top) {
+                return a.first.top < b.first.top;
+            }
+            return a.first.left < b.first.left;
+        });
     }
 
     std::vector<Rect> rects;
@@ -278,4 +290,4 @@ std::optional<Point> first_center(const std::vector<Rect>& hits) noexcept {
     return center(hits.front());
 }
 
-}  // namespace autogui
+} // namespace autogui

@@ -45,13 +45,13 @@ enum class UiPattern : std::uint32_t {
 };
 
 [[nodiscard]] constexpr UiPattern operator|(UiPattern lhs, UiPattern rhs) noexcept {
-    return static_cast<UiPattern>(
-        static_cast<std::uint32_t>(lhs) | static_cast<std::uint32_t>(rhs));
+    return static_cast<UiPattern>(static_cast<std::uint32_t>(lhs) |
+                                  static_cast<std::uint32_t>(rhs));
 }
 
 [[nodiscard]] constexpr UiPattern operator&(UiPattern lhs, UiPattern rhs) noexcept {
-    return static_cast<UiPattern>(
-        static_cast<std::uint32_t>(lhs) & static_cast<std::uint32_t>(rhs));
+    return static_cast<UiPattern>(static_cast<std::uint32_t>(lhs) &
+                                  static_cast<std::uint32_t>(rhs));
 }
 
 constexpr UiPattern& operator|=(UiPattern& lhs, UiPattern rhs) noexcept {
@@ -75,7 +75,7 @@ enum class CancelState : std::uint8_t {
 };
 
 class CancelToken final {
-public:
+  public:
     CancelToken() noexcept = default;
     CancelToken(const CancelToken&) = delete;
     CancelToken& operator=(const CancelToken&) = delete;
@@ -85,35 +85,27 @@ public:
 
     [[nodiscard]] bool try_begin_act() noexcept {
         std::uint8_t expected = static_cast<std::uint8_t>(CancelState::Pending);
-        return state_.compare_exchange_strong(
-            expected,
-            static_cast<std::uint8_t>(CancelState::Acting),
-            std::memory_order_acq_rel,
-            std::memory_order_acquire);
+        return state_.compare_exchange_strong(expected,
+                                              static_cast<std::uint8_t>(CancelState::Acting),
+                                              std::memory_order_acq_rel, std::memory_order_acquire);
     }
 
     [[nodiscard]] bool try_cancel() noexcept {
         std::uint8_t expected = static_cast<std::uint8_t>(CancelState::Pending);
-        return state_.compare_exchange_strong(
-            expected,
-            static_cast<std::uint8_t>(CancelState::Cancelled),
-            std::memory_order_acq_rel,
-            std::memory_order_acquire);
+        return state_.compare_exchange_strong(expected,
+                                              static_cast<std::uint8_t>(CancelState::Cancelled),
+                                              std::memory_order_acq_rel, std::memory_order_acquire);
     }
 
     [[nodiscard]] CancelState state() const noexcept {
         return static_cast<CancelState>(state_.load(std::memory_order_acquire));
     }
 
-    [[nodiscard]] bool is_cancelled() const noexcept {
-        return state() == CancelState::Cancelled;
-    }
+    [[nodiscard]] bool is_cancelled() const noexcept { return state() == CancelState::Cancelled; }
 
-    [[nodiscard]] bool is_acting() const noexcept {
-        return state() == CancelState::Acting;
-    }
+    [[nodiscard]] bool is_acting() const noexcept { return state() == CancelState::Acting; }
 
-private:
+  private:
     std::atomic<std::uint8_t> state_{static_cast<std::uint8_t>(CancelState::Pending)};
 };
 
@@ -162,7 +154,7 @@ struct UiSnapshot {
 };
 
 class UiAutomation final {
-public:
+  public:
     static constexpr std::size_t kDefaultMaxNameChars{120};
     static constexpr std::chrono::milliseconds kDefaultTimeout{5000};
 
@@ -175,36 +167,27 @@ public:
     UiAutomation& operator=(UiAutomation&&) noexcept;
 
     [[nodiscard]] static std::optional<std::string> visible_value(const UiNode& node);
-    [[nodiscard]] static std::string cap_name(
-        std::string_view text,
-        std::size_t max_chars = kDefaultMaxNameChars);
+    [[nodiscard]] static std::string cap_name(std::string_view text,
+                                              std::size_t max_chars = kDefaultMaxNameChars);
     [[nodiscard]] static UiPattern required_pattern(UiAction action) noexcept;
     static void require_pattern(const UiNode& node, UiAction action);
-    [[nodiscard]] static const UiNode& select_node(
-        std::span<const UiNode> nodes,
-        const UiSelector& selector);
+    [[nodiscard]] static const UiNode& select_node(std::span<const UiNode> nodes,
+                                                   const UiSelector& selector);
 
-    [[nodiscard]] UiSnapshot snapshot(
-        std::uintptr_t window_handle = 0,
-        const UiSnapshotOptions& options = {}) const;
+    [[nodiscard]] UiSnapshot snapshot(std::uintptr_t window_handle = 0,
+                                      const UiSnapshotOptions& options = {}) const;
 
-    void act(
-        std::uintptr_t window_handle,
-        const UiSelector& selector,
-        UiAction action,
-        std::chrono::milliseconds timeout = kDefaultTimeout) const;
+    void act(std::uintptr_t window_handle, const UiSelector& selector, UiAction action,
+             std::chrono::milliseconds timeout = kDefaultTimeout) const;
 
-    void set_value(
-        std::uintptr_t window_handle,
-        const UiSelector& selector,
-        std::string_view value,
-        std::chrono::milliseconds timeout = kDefaultTimeout) const;
+    void set_value(std::uintptr_t window_handle, const UiSelector& selector, std::string_view value,
+                   std::chrono::milliseconds timeout = kDefaultTimeout) const;
 
-private:
+  private:
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };
 
-}  // namespace autogui
+} // namespace autogui
 
-#endif  // AUTOGUI_UIA_HPP
+#endif // AUTOGUI_UIA_HPP

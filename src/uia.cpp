@@ -14,7 +14,7 @@
 #include <utility>
 #include <vector>
 
-#ifdef _WIN32
+#if defined(_WIN32) && !defined(__MINGW32__)
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
@@ -44,17 +44,15 @@ namespace {
     return true;
 }
 
-[[nodiscard]] bool matches_name(
-    std::string_view candidate,
-    std::string_view expected,
-    NameMatch mode) noexcept {
+[[nodiscard]] bool matches_name(std::string_view candidate, std::string_view expected,
+                                NameMatch mode) noexcept {
     switch (mode) {
-        case NameMatch::Exact:
-            return candidate == expected;
-        case NameMatch::Contains:
-            return candidate.find(expected) != std::string_view::npos;
-        case NameMatch::Prefix:
-            return candidate.starts_with(expected);
+    case NameMatch::Exact:
+        return candidate == expected;
+    case NameMatch::Contains:
+        return candidate.find(expected) != std::string_view::npos;
+    case NameMatch::Prefix:
+        return candidate.starts_with(expected);
     }
     return false;
 }
@@ -76,9 +74,8 @@ namespace {
     return true;
 }
 
-[[nodiscard]] std::size_t compute_node_depth(
-    const std::vector<UiNode>& nodes,
-    std::size_t index) noexcept {
+[[nodiscard]] std::size_t compute_node_depth(const std::vector<UiNode>& nodes,
+                                             std::size_t index) noexcept {
     std::size_t depth = 0;
     std::size_t cursor = index;
     const std::size_t max_hops = nodes.size();
@@ -93,10 +90,10 @@ namespace {
     return depth;
 }
 
-#ifdef _WIN32
+#if defined(_WIN32) && !defined(__MINGW32__)
 
 class ComInitGuard final {
-public:
+  public:
     ComInitGuard() {
         const HRESULT hr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
         if (SUCCEEDED(hr)) {
@@ -113,13 +110,12 @@ public:
     ComInitGuard(const ComInitGuard&) = delete;
     ComInitGuard& operator=(const ComInitGuard&) = delete;
 
-private:
+  private:
     bool initialized_{false};
 };
 
-template <typename T>
-class ComPtr final {
-public:
+template <typename T> class ComPtr final {
+  public:
     ComPtr() noexcept = default;
     explicit ComPtr(T* raw) noexcept : ptr_(raw) {}
     ~ComPtr() noexcept { reset(); }
@@ -157,12 +153,12 @@ public:
     [[nodiscard]] T* operator->() const noexcept { return ptr_; }
     [[nodiscard]] explicit operator bool() const noexcept { return ptr_ != nullptr; }
 
-private:
+  private:
     T* ptr_{nullptr};
 };
 
 class BstrGuard final {
-public:
+  public:
     BstrGuard() noexcept = default;
     explicit BstrGuard(BSTR value) noexcept : value_(value) {}
     ~BstrGuard() noexcept { reset(); }
@@ -195,24 +191,23 @@ public:
         if (wide_len == 0U) {
             return {};
         }
-        const int needed = WideCharToMultiByte(
-            CP_UTF8, 0, value_, static_cast<int>(wide_len), nullptr, 0, nullptr, nullptr);
+        const int needed = WideCharToMultiByte(CP_UTF8, 0, value_, static_cast<int>(wide_len),
+                                               nullptr, 0, nullptr, nullptr);
         if (needed <= 0) {
             return {};
         }
         std::string utf8(static_cast<std::size_t>(needed), '\0');
-        WideCharToMultiByte(
-            CP_UTF8, 0, value_, static_cast<int>(wide_len), utf8.data(), needed, nullptr, nullptr);
+        WideCharToMultiByte(CP_UTF8, 0, value_, static_cast<int>(wide_len), utf8.data(), needed,
+                            nullptr, nullptr);
         return utf8;
     }
 
-private:
+  private:
     BSTR value_{nullptr};
 };
 
-[[nodiscard]] ComPtr<IUIAutomationElement> resolve_root_element(
-    IUIAutomation* uia,
-    std::uintptr_t window_handle) {
+[[nodiscard]] ComPtr<IUIAutomationElement> resolve_root_element(IUIAutomation* uia,
+                                                                std::uintptr_t window_handle) {
     ComPtr<IUIAutomationElement> root;
     HRESULT hr = E_FAIL;
     if (window_handle == 0U) {
@@ -230,9 +225,9 @@ private:
     return root;
 }
 
-#endif  // _WIN32
+#endif // _WIN32
 
-}  // namespace
+} // namespace
 
 std::string format_patterns(UiPattern patterns) {
     std::vector<std::string_view> names;
@@ -302,8 +297,7 @@ struct UiAutomation::Impl {
     explicit Impl(CheckCallback cb) : check(std::move(cb)) {}
 };
 
-UiAutomation::UiAutomation(CheckCallback check)
-    : impl_(std::make_unique<Impl>(std::move(check))) {}
+UiAutomation::UiAutomation(CheckCallback check) : impl_(std::make_unique<Impl>(std::move(check))) {}
 
 UiAutomation::~UiAutomation() noexcept = default;
 UiAutomation::UiAutomation(UiAutomation&&) noexcept = default;
@@ -346,19 +340,19 @@ std::string UiAutomation::cap_name(std::string_view text, std::size_t max_chars)
 
 UiPattern UiAutomation::required_pattern(UiAction action) noexcept {
     switch (action) {
-        case UiAction::Invoke:
-            return UiPattern::Invoke;
-        case UiAction::Toggle:
-            return UiPattern::Toggle;
-        case UiAction::Select:
-            return UiPattern::SelectionItem;
-        case UiAction::Expand:
-        case UiAction::Collapse:
-            return UiPattern::ExpandCollapse;
-        case UiAction::Focus:
-            return UiPattern::Focus;
-        case UiAction::SetValue:
-            return UiPattern::Value;
+    case UiAction::Invoke:
+        return UiPattern::Invoke;
+    case UiAction::Toggle:
+        return UiPattern::Toggle;
+    case UiAction::Select:
+        return UiPattern::SelectionItem;
+    case UiAction::Expand:
+    case UiAction::Collapse:
+        return UiPattern::ExpandCollapse;
+    case UiAction::Focus:
+        return UiPattern::Focus;
+    case UiAction::SetValue:
+        return UiPattern::Value;
     }
     return UiPattern::None;
 }
@@ -373,9 +367,7 @@ void UiAutomation::require_pattern(const UiNode& node, UiAction action) {
     }
 }
 
-const UiNode& UiAutomation::select_node(
-    std::span<const UiNode> nodes,
-    const UiSelector& selector) {
+const UiNode& UiAutomation::select_node(std::span<const UiNode> nodes, const UiSelector& selector) {
     if (selector.empty()) {
         throw Error(ErrorCode::InvalidArgument, "UI selector must specify at least one criterion");
     }
@@ -401,13 +393,12 @@ const UiNode& UiAutomation::select_node(
     return *matches.front();
 }
 
-UiSnapshot UiAutomation::snapshot(
-    std::uintptr_t window_handle,
-    const UiSnapshotOptions& options) const {
+UiSnapshot UiAutomation::snapshot(std::uintptr_t window_handle,
+                                  const UiSnapshotOptions& options) const {
     if (impl_ && impl_->check) {
         impl_->check();
     }
-#ifdef _WIN32
+#if defined(_WIN32) && !defined(__MINGW32__)
     auto token = std::make_shared<CancelToken>();
     std::promise<UiSnapshot> promise;
     auto future = promise.get_future();
@@ -415,11 +406,11 @@ UiSnapshot UiAutomation::snapshot(
         try {
             ComInitGuard com;
             ComPtr<IUIAutomation> uia;
-            HRESULT hr = CoCreateInstance(
-                CLSID_CUIAutomation8, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(uia.put()));
+            HRESULT hr = CoCreateInstance(CLSID_CUIAutomation8, nullptr, CLSCTX_INPROC_SERVER,
+                                          IID_PPV_ARGS(uia.put()));
             if (FAILED(hr) || !uia) {
-                hr = CoCreateInstance(
-                    CLSID_CUIAutomation, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(uia.put()));
+                hr = CoCreateInstance(CLSID_CUIAutomation, nullptr, CLSCTX_INPROC_SERVER,
+                                      IID_PPV_ARGS(uia.put()));
             }
             if (FAILED(hr) || !uia) {
                 throw Error(ErrorCode::Uia, "CoCreateInstance(CUIAutomation) failed");
@@ -455,11 +446,8 @@ UiSnapshot UiAutomation::snapshot(
 #endif
 }
 
-void UiAutomation::act(
-    std::uintptr_t window_handle,
-    const UiSelector& selector,
-    UiAction action,
-    std::chrono::milliseconds timeout) const {
+void UiAutomation::act(std::uintptr_t window_handle, const UiSelector& selector, UiAction action,
+                       std::chrono::milliseconds timeout) const {
     if (impl_ && impl_->check) {
         impl_->check();
     }
@@ -467,18 +455,15 @@ void UiAutomation::act(
     (void)selector;
     (void)action;
     (void)timeout;
-#ifdef _WIN32
+#if defined(_WIN32) && !defined(__MINGW32__)
     throw Error(ErrorCode::FeatureDisabled, "Live UIA act is not yet implemented on Win32");
 #else
     throw Error(ErrorCode::UnsupportedPlatform, "UI Automation is implemented on Windows only");
 #endif
 }
 
-void UiAutomation::set_value(
-    std::uintptr_t window_handle,
-    const UiSelector& selector,
-    std::string_view value,
-    std::chrono::milliseconds timeout) const {
+void UiAutomation::set_value(std::uintptr_t window_handle, const UiSelector& selector,
+                             std::string_view value, std::chrono::milliseconds timeout) const {
     if (impl_ && impl_->check) {
         impl_->check();
     }
@@ -486,11 +471,11 @@ void UiAutomation::set_value(
     (void)selector;
     (void)value;
     (void)timeout;
-#ifdef _WIN32
+#if defined(_WIN32) && !defined(__MINGW32__)
     throw Error(ErrorCode::FeatureDisabled, "Live UIA set_value is not yet implemented on Win32");
 #else
     throw Error(ErrorCode::UnsupportedPlatform, "UI Automation is implemented on Windows only");
 #endif
 }
 
-}  // namespace autogui
+} // namespace autogui

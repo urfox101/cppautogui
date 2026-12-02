@@ -23,7 +23,7 @@ struct WindowSettings {
 };
 
 class Window {
-public:
+  public:
     Window(std::intptr_t hwnd, std::uint32_t process_id, std::uint32_t thread_id,
            WindowSettings settings = WindowSettings::from(Settings::defaults()));
 
@@ -45,14 +45,14 @@ public:
     void move_to(std::int32_t left, std::int32_t top) const;
     void resize_to(std::int32_t width, std::int32_t height) const;
 
-    [[nodiscard]] static std::vector<Window> all_windows(
-        const WindowSettings& settings = WindowSettings::from(Settings::defaults()));
-    [[nodiscard]] static std::optional<Window> active_window(
-        const WindowSettings& settings = WindowSettings::from(Settings::defaults()));
+    [[nodiscard]] static std::vector<Window>
+    all_windows(const WindowSettings& settings = WindowSettings::from(Settings::defaults()));
+    [[nodiscard]] static std::optional<Window>
+    active_window(const WindowSettings& settings = WindowSettings::from(Settings::defaults()));
 
     bool operator==(const Window& other) const noexcept { return hwnd_ == other.hwnd_; }
 
-private:
+  private:
     void check_safety() const;
     void after_mutation() const;
 
@@ -62,4 +62,4 @@ private:
     WindowSettings settings_{};
 };
 
-}  // namespace autogui
+} // namespace autogui

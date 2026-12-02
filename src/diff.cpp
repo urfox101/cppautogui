@@ -65,4 +65,4 @@ FrameDiff diff_frames(const Screenshot& a, const Screenshot& b, std::uint8_t tol
     return FrameDiff{static_cast<double>(count) / static_cast<double>(total), bounds};
 }
 
-}  // namespace autogui
+} // namespace autogui

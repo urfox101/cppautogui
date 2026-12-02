@@ -12,7 +12,7 @@
 namespace autogui {
 
 class Backend {
-public:
+  public:
     virtual ~Backend() = default;
 
     Backend(const Backend&) = delete;
@@ -27,12 +27,12 @@ public:
     [[nodiscard]] virtual Size screen_size() const = 0;
     [[nodiscard]] virtual Screenshot capture(std::optional<Rect> region) const = 0;
 
-protected:
+  protected:
     Backend() = default;
 };
 
 class FakeBackend final : public Backend {
-public:
+  public:
     FakeBackend(std::int32_t width, std::int32_t height);
 
     [[nodiscard]] Point mouse_pos() const override;
@@ -49,7 +49,7 @@ public:
     [[nodiscard]] std::vector<std::string> events() const;
     [[nodiscard]] std::vector<std::string> held_keys() const;
 
-private:
+  private:
     void record(std::string event);
 
     mutable std::mutex mutex_;
@@ -62,4 +62,4 @@ private:
 
 [[nodiscard]] std::unique_ptr<Backend> make_default_backend();
 
-}  // namespace autogui
+} // namespace autogui
