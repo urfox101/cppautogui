@@ -15,9 +15,12 @@ enum class ErrorCode {
     InvalidArgument,
     PermissionDenied,
     WindowNotFound,
+    ElementNotFound,
+    AmbiguousElement,
     Input,
     Screenshot,
     Clipboard,
+    Uia,
     Io,
     Cancelled,
 };
@@ -51,12 +54,18 @@ private:
             return "permission_denied";
         case ErrorCode::WindowNotFound:
             return "window_not_found";
+        case ErrorCode::ElementNotFound:
+            return "element_not_found";
+        case ErrorCode::AmbiguousElement:
+            return "ambiguous_element";
         case ErrorCode::Input:
             return "input";
         case ErrorCode::Screenshot:
             return "screenshot";
         case ErrorCode::Clipboard:
             return "clipboard";
+        case ErrorCode::Uia:
+            return "uia";
         case ErrorCode::Io:
             return "io";
         case ErrorCode::Cancelled:
