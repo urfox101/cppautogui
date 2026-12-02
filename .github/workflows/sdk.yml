@@ -1,0 +1,71 @@
+name: Binary SDK verification
+
+on:
+  push:
+  pull_request:
+  merge_group:
+  workflow_dispatch:
+    inputs:
+      release_installer_sha256:
+        description: "Verify the v0.3.2 installer from this repository's release using this SHA-256 (optional)"
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    name: Linux binary SDK
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - name: Verify checksums, CLI and MCP
+        run: |
+          sha256sum --strict -c SHA256SUMS.txt
+          chmod +x linux-x86_64/cppautogui-control
+          python3 tests/sdk_cli_smoke.py ./linux-x86_64/cppautogui-control
+      - name: Compile and run a C++20 consumer
+        run: |
+          if ! command -v g++-12 >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y g++-12
+          fi
+          g++-12 -std=c++20 -Wall -Wextra -Werror -O2 -I include tests/sdk_consumer.cpp linux-x86_64/libautogui.a -pthread -o "$RUNNER_TEMP/sdk-consumer"
+          "$RUNNER_TEMP/sdk-consumer"
+
+  windows:
+    name: Windows installer lifecycle
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - name: Build and verify the installer
+        shell: pwsh
+        run: |
+          $output = Join-Path $env:RUNNER_TEMP 'cppautogui-build'
+          $installer = ./packaging/build-windows-installer.ps1 -Version 0.3.2 -OutputDirectory $output
+          if (-not $installer) { throw 'The installer builder returned no artifact.' }
+          ./tests/verify-windows-installer.ps1 -InstallerPath $installer.FullName
+      - name: Verify exact release installer
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.release_installer_sha256 != '' }}
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED_HASH: ${{ inputs.release_installer_sha256 }}
+        run: |
+          if ($env:EXPECTED_HASH -notmatch '\A[0-9a-fA-F]{64}\z') {
+            throw 'Provide the full 64-digit installer SHA-256.'
+          }
+          $installer = Join-Path $env:RUNNER_TEMP 'cppautogui-release-installer.exe'
+          gh release download v0.3.2 --repo $env:GITHUB_REPOSITORY --pattern 'cppautogui-v0.3.2-windows-x86_64-setup.exe' --output $installer
+          if ($LASTEXITCODE -ne 0) { throw "Release download failed (exit $LASTEXITCODE)." }
+          if ((Get-FileHash -LiteralPath $installer -Algorithm SHA256).Hash -ine $env:EXPECTED_HASH) {
+            throw 'Release installer SHA-256 mismatch.'
+          }
+          Remove-Item Env:GH_TOKEN
+          ./tests/verify-windows-installer.ps1 -InstallerPath $installer
