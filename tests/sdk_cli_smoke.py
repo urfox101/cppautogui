@@ -8,10 +8,11 @@ import sys
 
 def main() -> None:
     executable = str(Path(sys.argv[1]).resolve(strict=True))
+    expected_version = sys.argv[2] if len(sys.argv) > 2 else "0.3.2"
     version = subprocess.run(
         [executable, "--version"], capture_output=True, text=True, timeout=10, check=True
     )
-    if version.stdout.strip() != "cppautogui-control 0.3.2":
+    if version.stdout.strip() != f"cppautogui-control {expected_version}":
         raise RuntimeError(f"Unexpected version: {version.stdout!r}")
 
     messages = [
@@ -42,7 +43,7 @@ def main() -> None:
     init = responses[0]["result"]
     if init["protocolVersion"] != "2025-11-25" or init["serverInfo"] != {
         "name": "cppautogui-control",
-        "version": "0.3.2",
+        "version": expected_version,
     }:
         raise RuntimeError(f"Unexpected MCP initialization: {init!r}")
     tools = {tool["name"] for tool in responses[1]["result"]["tools"]}

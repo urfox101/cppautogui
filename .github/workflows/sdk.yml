@@ -51,6 +51,13 @@ jobs:
           $installer = ./packaging/build-windows-installer.ps1 -Version 0.3.2 -OutputDirectory $output
           if (-not $installer) { throw 'The installer builder returned no artifact.' }
           ./tests/verify-windows-installer.ps1 -InstallerPath $installer.FullName
+      - name: Check out the matching published payload for comparison
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.release_installer_sha256 != '' }}
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          ref: v0.3.2
+          path: published-sdk
+          persist-credentials: false
       - name: Verify exact release installer
         if: ${{ github.event_name == 'workflow_dispatch' && inputs.release_installer_sha256 != '' }}
         shell: pwsh
@@ -68,4 +75,4 @@ jobs:
             throw 'Release installer SHA-256 mismatch.'
           }
           Remove-Item Env:GH_TOKEN
-          ./tests/verify-windows-installer.ps1 -InstallerPath $installer
+          ./tests/verify-windows-installer.ps1 -InstallerPath $installer -DistributionRoot published-sdk

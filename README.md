@@ -40,6 +40,24 @@ On Windows, the tested example links with MinGW-w64 GCC 16.2 UCRT using `windows
 
 ## Build the installer
 
+### Windows native visual MCP (0.3.3 development build)
+
+The Windows source under `native/` links the 0.3.2 C++ SDK. Its `mcp` command exposes the original 13 tools with input schemas. Call `capture` with `{}` for the full primary screen or `{"max_width":960}` for a smaller image. The result includes a PNG image block plus `structuredContent.image`, `region`, `scale`, and a single-use `capture_id` valid for 60 seconds. Send `pointer_move`, `click_at`, or `drag` coordinates in pixels of the returned image. The server maps them to physical desktop pixels. A `run` batch returns each step's metadata and the last captured PNG. Use `screen_size` and `cursor_position` for physical pixels without capturing an image.
+
+Build on Windows x64 with CMake, Ninja and the **GCC 12 POSIX/MSVCRT** compiler used by the static SDK. The CI workflow pins the WinLibs 12.2.0 archive and checksum. Put that compiler's `bin` directory on your build shell's PATH. Configure, run tests, and stage the replacement CLI before building the installer:
+
+```powershell
+cmake -S native -B dist/visual-native -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=g++
+cmake --build dist/visual-native
+ctest --test-dir dist/visual-native --output-on-failure
+cmake --install dist/visual-native --prefix dist/visual-stage
+.\packaging\build-windows-installer.ps1 -Version 0.3.3 -DistributionRoot dist/visual-stage
+```
+
+The first configuration downloads the checksum-pinned nlohmann/json 3.12.0 header. For an offline build, place the upstream release's `json.hpp` at `dist/visual-native/deps/nlohmann/json.hpp` before configuring. On an interactive Windows desktop, `python tests/visual_mcp_smoke.py dist/visual-native/cppautogui-control.exe` validates actual pixels using a temporary test window. Add `--pointer` to test pointer routing in that window with the mouse idle. Run the development CLI directly with `dist\visual-native\cppautogui-control.exe mcp`, or install the resulting per-user setup. The v0.3.2 downloads above and Linux SDK retain their original behavior.
+
+### Rebuild the published 0.3.2 installer
+
 This distribution repository contains the v0.3.2 binaries and packaging sources. To rebuild the installer on Windows with Inno Setup 6.3 or later:
 
 ```powershell
