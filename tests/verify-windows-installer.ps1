@@ -1,12 +1,14 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)]
-    [string] $InstallerPath
+    [string] $InstallerPath,
+    [string] $DistributionRoot = (Join-Path $PSScriptRoot '..'),
+    [string] $Version = '0.3.2'
 )
 
 $ErrorActionPreference = 'Stop'
 $installer = (Resolve-Path -LiteralPath $InstallerPath).ProviderPath
-$sourceRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).ProviderPath
+$sourceRoot = (Resolve-Path -LiteralPath $DistributionRoot).ProviderPath
 $testRoot = Join-Path ([IO.Path]::GetTempPath()) ('cppautogui-test-' + [guid]::NewGuid().ToString('N'))
 $installDirectory = Join-Path $testRoot 'Installed SDK'
 $installLog = Join-Path $testRoot 'setup.log'
@@ -47,7 +49,7 @@ try {
         }
     }
 
-    python (Join-Path $PSScriptRoot 'sdk_cli_smoke.py') (Join-Path $installDirectory 'bin\cppautogui-control.exe')
+    python (Join-Path $PSScriptRoot 'sdk_cli_smoke.py') (Join-Path $installDirectory 'bin\cppautogui-control.exe') $Version
     if ($LASTEXITCODE -ne 0) { throw "Installed CLI smoke test failed (exit $LASTEXITCODE)." }
 } finally {
     try {

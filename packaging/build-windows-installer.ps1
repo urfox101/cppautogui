@@ -34,6 +34,12 @@ foreach ($relativePath in $requiredFiles) {
     }
 }
 
+$cliPath = Join-Path $distributionPath 'windows-x86_64\cppautogui-control.exe'
+$cliVersion = & $cliPath --version
+if ($LASTEXITCODE -ne 0 -or $cliVersion -ne "cppautogui-control $Version") {
+    throw "Installer version $Version does not match the staged CLI at '$cliPath' ($cliVersion)."
+}
+
 if (-not $CompilerPath) {
     $compiler = Get-Command ISCC.exe -CommandType Application -ErrorAction SilentlyContinue
     if ($compiler) {

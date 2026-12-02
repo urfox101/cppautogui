@@ -1,0 +1,56 @@
+name: Native Windows visual MCP
+
+on:
+  push:
+    paths:
+      - 'native/**'
+      - 'tests/**'
+      - 'packaging/**'
+      - '.github/workflows/native-visual.yml'
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - name: Prepare the SDK-compatible x64 compiler
+        run: |
+          $archive = 'winlibs-x86_64-posix-seh-gcc-12.2.0-mingw-w64msvcrt-10.0.0-r5.7z'
+          $uri = "https://github.com/brechtsanders/winlibs_mingw/releases/download/12.2.0-16.0.0-10.0.0-msvcrt-r5/$archive"
+          $file = Join-Path $env:RUNNER_TEMP $archive
+          curl.exe -fsSL --retry 3 $uri -o $file
+          if ($LASTEXITCODE -ne 0) { throw 'Compiler download failed' }
+          if ((Get-FileHash $file).Hash -ne '69297C8211E0EB6D255ABEC14FA7FFC360D73538BCAADFB1F7A81E89A7FD8B90') {
+            throw 'Compiler checksum mismatch'
+          }
+          7z x $file "-o$env:RUNNER_TEMP/native-compiler" -bso0 -bsp0
+          if ($LASTEXITCODE -ne 0) { throw 'Compiler extraction failed' }
+      - name: Build, test and stage
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $bin = "$env:RUNNER_TEMP/native-compiler/mingw64/bin".Replace('\','/')
+          $cmake = (Get-Command cmake).Source
+          $env:PATH = "$bin;$env:PATH"
+          & $cmake -S native -B dist/visual-native -G Ninja "-DCMAKE_CXX_COMPILER=$bin/g++.exe" -DCMAKE_BUILD_TYPE=Release
+          & $cmake --build dist/visual-native --parallel 3
+          ctest --test-dir dist/visual-native --output-on-failure
+          & $cmake --install dist/visual-native --prefix dist/visual-stage
+      - name: Verify visual MCP in the runner desktop
+        run: python tests/visual_mcp_smoke.py dist/visual-native/cppautogui-control.exe --pointer
+      - name: Verify the rsautogui tool contract in the runner desktop
+        run: python tests/parity_mcp_smoke.py dist/visual-native/cppautogui-control.exe --pointer
+      - name: Install and uninstall the native Windows build
+        run: |
+          $setup = ./packaging/build-windows-installer.ps1 -Version 0.3.3 -DistributionRoot dist/visual-stage
+          ./tests/verify-windows-installer.ps1 -InstallerPath $setup.FullName -DistributionRoot dist/visual-stage -Version 0.3.3

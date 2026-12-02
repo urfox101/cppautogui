@@ -1,0 +1,2 @@
+#pragma once
+inline constexpr char tool_definitions[] = R"toolcatalog(@TOOL_DEFINITIONS@)toolcatalog";

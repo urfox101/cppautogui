@@ -1,0 +1,303 @@
+[
+  {
+    "name": "session_status",
+    "description": "Read the emergency stop state, whether a fresh capture token exists, the current run nesting depth, and the screensaver lease state.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "cursor_position",
+    "description": "Read the pointer's x and y desktop coordinates in pixels.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "screen_size",
+    "description": "Read the primary monitor's width and height in pixels.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "capture",
+    "description": "Capture the primary monitor as a PNG image and issue a capture_id. Call with {} for the original resolution. Use image-relative coordinates with this token for one pointer action within 60 seconds.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "max_width": {
+          "type": "integer",
+          "description": "Maximum output width in pixels. If provided, downscale proportionally to fit and never upscale. Omit for the original resolution.",
+          "minimum": 256,
+          "maximum": 16384
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "click_at",
+    "description": "Move the pointer to a pixel in the captured image and click once with the left button. Consumes the capture_id.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "capture_id": {
+          "type": "string",
+          "description": "Single-use token returned by capture in this session. It expires after 60 seconds.",
+          "minLength": 1
+        },
+        "x": {
+          "type": "integer",
+          "description": "Horizontal pixel coordinate within the returned image, measured from its left edge.",
+          "minimum": 0
+        },
+        "y": {
+          "type": "integer",
+          "description": "Vertical pixel coordinate within the returned image, measured from its top edge.",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "capture_id",
+        "x",
+        "y"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "pointer_move",
+    "description": "Move the pointer to a pixel in the captured image. Consumes the capture_id.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "capture_id": {
+          "type": "string",
+          "description": "Single-use token returned by capture in this session. It expires after 60 seconds.",
+          "minLength": 1
+        },
+        "x": {
+          "type": "integer",
+          "description": "Horizontal pixel coordinate within the returned image, measured from its left edge.",
+          "minimum": 0
+        },
+        "y": {
+          "type": "integer",
+          "description": "Vertical pixel coordinate within the returned image, measured from its top edge.",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "capture_id",
+        "x",
+        "y"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "drag",
+    "description": "Move to the starting pixel and drag to the ending pixel with the left button held. Both points are relative to the captured image. Consumes the capture_id.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "capture_id": {
+          "type": "string",
+          "description": "Single-use token returned by capture in this session. It expires after 60 seconds.",
+          "minLength": 1
+        },
+        "x1": {
+          "type": "integer",
+          "description": "Starting pixel x, measured from the left edge of the returned image.",
+          "minimum": 0
+        },
+        "y1": {
+          "type": "integer",
+          "description": "Starting pixel y, measured from the top edge of the returned image.",
+          "minimum": 0
+        },
+        "x2": {
+          "type": "integer",
+          "description": "Ending pixel x, measured from the left edge of the returned image.",
+          "minimum": 0
+        },
+        "y2": {
+          "type": "integer",
+          "description": "Ending pixel y, measured from the top edge of the returned image.",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "capture_id",
+        "x1",
+        "y1",
+        "x2",
+        "y2"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "scroll",
+    "description": "Scroll at the current pointer position without moving it. Deltas are in wheel detents. Consumes the capture_id.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "capture_id": {
+          "type": "string",
+          "description": "Single-use token returned by capture in this session. It expires after 60 seconds.",
+          "minLength": 1
+        },
+        "dy": {
+          "type": "integer",
+          "description": "Vertical wheel detents, positive for up and negative for down.",
+          "default": 0,
+          "minimum": -17895697,
+          "maximum": 17895697
+        },
+        "dx": {
+          "type": "integer",
+          "description": "Horizontal wheel detents, positive for right and negative for left.",
+          "default": 0,
+          "minimum": -17895697,
+          "maximum": 17895697
+        }
+      },
+      "required": [
+        "capture_id"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "type_text",
+    "description": "Type UTF-8 text into the focused application. Text is redacted in action logs.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "text": {
+          "type": "string",
+          "description": "Text to type."
+        }
+      },
+      "required": [
+        "text"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "hotkey",
+    "description": "Press a key chord in the focused application. The emergency stop chord Ctrl+Alt+F12 is reserved.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "keys": {
+          "type": "array",
+          "description": "Key names in press order, modifiers first. Example: [\"ctrl\", \"s\"].",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "description": "A key name such as ctrl, alt, shift, enter, or s.",
+            "minLength": 1
+          }
+        }
+      },
+      "required": [
+        "keys"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "wait_change",
+    "description": "Compare the primary monitor to a fresh baseline until pixels change or the timeout elapses. Returns changed and the changed-pixel ratio.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "timeout_ms": {
+          "type": "integer",
+          "description": "Maximum wait in milliseconds. Zero checks no subsequent frames.",
+          "minimum": 0,
+          "maximum": 5000,
+          "default": 50
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "screensaver",
+    "description": "Read, pause, or resume the session's screensaver lease. Pause and resume change lease state.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "action": {
+          "type": "string",
+          "description": "Action to perform on the lease.",
+          "enum": [
+            "status",
+            "pause",
+            "resume"
+          ],
+          "default": "status"
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "run",
+    "description": "Run 1 to 8 tool steps in order, up to four nested run levels. Put each tool's input fields alongside its tool name. Use $last as the capture_id to refer to the most recent capture in the same batch. Returns the ordered results and stops at the first error.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "steps": {
+          "type": "array",
+          "description": "Sequence of tool calls with flattened argument fields. For example [{\"tool\":\"capture\"},{\"tool\":\"click_at\",\"capture_id\":\"$last\",\"x\":20,\"y\":30}].",
+          "minItems": 1,
+          "maxItems": 8,
+          "items": {
+            "type": "object",
+            "properties": {
+              "tool": {
+                "type": "string",
+                "description": "Name of the tool to call.",
+                "enum": [
+                  "session_status",
+                  "cursor_position",
+                  "screen_size",
+                  "capture",
+                  "click_at",
+                  "pointer_move",
+                  "drag",
+                  "scroll",
+                  "type_text",
+                  "hotkey",
+                  "wait_change",
+                  "screensaver",
+                  "run"
+                ]
+              }
+            },
+            "required": [
+              "tool"
+            ],
+            "additionalProperties": true
+          }
+        }
+      },
+      "required": [
+        "steps"
+      ],
+      "additionalProperties": false
+    }
+  }
+]
