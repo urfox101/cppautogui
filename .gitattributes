@@ -1,0 +1,6 @@
+* text=auto
+*.sh text eol=lf
+*.a binary
+*.exe binary
+/linux-x86_64/cheat_sheet binary
+/linux-x86_64/cppautogui-control binary

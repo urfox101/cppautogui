@@ -1,0 +1,26 @@
+cppautogui Personal Use License
+Copyright (c) 2026 urfox101. All rights reserved.
+
+This license covers the cppautogui materials supplied by urfox101,
+including its binaries, SDK headers, static libraries, and packaging files.
+
+Personal use is free. An individual may download and copy the software
+onto their devices, run it, and link the SDK into their own programs for
+private, non-commercial activities, including learning and hobby projects.
+
+Commercial use requires a separate paid license from urfox101 before use.
+Commercial use includes work for an employer or client, internal business
+automation, and use in a product or service offered for sale. Contact
+urfox101 through the repository to request terms. Downloading the software
+or submitting a request does not grant a commercial license.
+
+For use or redistribution outside the personal-use permission above,
+obtain written permission. Third-party components remain subject to their
+own licenses as listed in THIRD-PARTY-NOTICES.txt. Those rights are
+preserved.
+
+The software is provided as is, without warranty of any kind, to the
+extent permitted by applicable law.
+
+Commercial licensing inquiries:
+https://github.com/urfox101/cppautogui/issues/new
