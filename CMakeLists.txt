@@ -17,11 +17,15 @@ add_library(autogui STATIC
     src/backend.cpp
     src/diff.cpp
     src/locate.cpp
+    src/fft_locate.cpp
     src/dpi.cpp
     src/clipboard.cpp
     src/window.cpp
     src/gui.cpp
+    src/uia.cpp
     src/mcp_server.cpp
+    src/action_log.cpp
+    src/mcp_session.cpp
 )
 add_library(autogui::autogui ALIAS autogui)
 
@@ -46,7 +50,7 @@ find_package(Threads REQUIRED)
 target_link_libraries(autogui PUBLIC Threads::Threads)
 
 if(WIN32)
-    target_link_libraries(autogui PUBLIC user32 gdi32)
+    target_link_libraries(autogui PUBLIC user32 gdi32 ole32 oleaut32)
 endif()
 
 add_executable(cppautogui-control apps/autogui_cli.cpp)
@@ -69,7 +73,15 @@ endif()
 
 if(AUTOGUI_BUILD_TESTS)
     enable_testing()
-    foreach(test_name IN ITEMS test_core test_vision test_gui test_mcp)
+    foreach(test_name IN ITEMS
+        test_core
+        test_vision
+        test_fft_locate
+        test_gui
+        test_uia
+        test_mcp
+        test_mcp_session
+    )
         add_executable(${test_name} tests/${test_name}.cpp)
         target_link_libraries(${test_name} PRIVATE autogui::autogui)
         if(MSVC)
