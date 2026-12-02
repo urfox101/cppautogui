@@ -29,8 +29,26 @@ target_link_libraries(visual_capture PUBLIC autogui_sdk windowscodecs ole32 cryp
 target_compile_features(visual_capture PUBLIC cxx_std_20)
 target_compile_options(visual_capture PRIVATE -Wall -Wextra -Wpedantic)
 
+# rsautogui 3e52013 tool contract (all 27 tools), ported under parity/.
+set(parity_window_sources parity/desktop.cpp parity/window_info.cpp parity/window_tools.cpp)
+set(parity_ui_sources parity/uia_client.cpp parity/ui_tools.cpp)
+set(parity_locate_sources parity/locate_tools.cpp parity/paste_tools.cpp parity/image_file.cpp)
+add_library(parity_tools STATIC
+    parity/session.cpp parity/errors.cpp parity/display.cpp parity/capture_tools.cpp
+    parity/png_encoder_wic.cpp parity/pointer_tools.cpp parity/keyboard_tools.cpp
+    parity/status_tools.cpp parity/change_tools.cpp parity/batch_tools.cpp
+    parity/screensaver_tools.cpp
+    ${parity_window_sources} ${parity_ui_sources} ${parity_locate_sources})
+set(parity_system_libraries windowscodecs ole32 oleaut32 uuid gdi32 user32 wtsapi32 secur32
+    advapi32 shlwapi psapi)
+target_link_libraries(parity_tools PUBLIC autogui_sdk ${parity_system_libraries})
+target_compile_features(parity_tools PUBLIC cxx_std_20)
+# GCC 12 reports -Wrestrict and -Wmaybe-uninitialized inside libstdc++ and json.hpp at -O2.
+target_compile_options(parity_tools PRIVATE -Wall -Wextra -Wpedantic -Wno-restrict -Wno-maybe-uninitialized)
+target_include_directories(parity_tools PUBLIC parity "${CMAKE_CURRENT_BINARY_DIR}/deps")
+
 add_executable(cppautogui-control main.cpp catalog.cpp visual_session.cpp)
-target_link_libraries(cppautogui-control PRIVATE visual_capture)
+target_link_libraries(cppautogui-control PRIVATE visual_capture parity_tools)
 target_compile_options(cppautogui-control PRIVATE -Wall -Wextra -Wpedantic)
 target_link_options(cppautogui-control PRIVATE -static -s)
 target_compile_definitions(cppautogui-control PRIVATE CPP_AUTOGUI_VERSION="${PROJECT_VERSION}")
@@ -51,7 +69,32 @@ if(BUILD_TESTING)
     target_link_libraries(capture_test PRIVATE visual_capture)
     target_link_options(capture_test PRIVATE -static)
     add_test(NAME png_and_geometry COMMAND capture_test)
+    # Tests of the whole parity library.
+    foreach(name core keyboard batch)
+        add_executable(parity_${name}_test parity/tests/${name}_test.cpp)
+        target_link_libraries(parity_${name}_test PRIVATE parity_tools)
+        target_link_options(parity_${name}_test PRIVATE -static)
+        add_test(NAME parity_${name} COMMAND parity_${name}_test)
+    endforeach()
+    # Module tests that replace the session with stand-ins link their own sources.
+    function(add_parity_module_test name)
+        add_executable(parity_${name}_test parity/tests/${name}_test.cpp
+            parity/tests/${name}_test_stubs.cpp ${ARGN})
+        target_link_libraries(parity_${name}_test PRIVATE autogui_sdk ${parity_system_libraries})
+        target_compile_features(parity_${name}_test PRIVATE cxx_std_20)
+        target_include_directories(parity_${name}_test PRIVATE parity
+            "${CMAKE_CURRENT_BINARY_DIR}/deps")
+        target_link_options(parity_${name}_test PRIVATE -static)
+        add_test(NAME parity_${name} COMMAND parity_${name}_test)
+    endfunction()
+    add_parity_module_test(window ${parity_window_sources} parity/display.cpp)
+    add_parity_module_test(ui ${parity_ui_sources} parity/errors.cpp)
+    add_parity_module_test(locate ${parity_locate_sources} parity/display.cpp)
     find_package(Python3 REQUIRED COMPONENTS Interpreter)
+    add_test(NAME parity_mcp COMMAND "${Python3_EXECUTABLE}" "${sdk_root}/tests/parity_mcp_smoke.py"
+        $<TARGET_FILE:cppautogui-control>)
+    add_test(NAME parity_catalog COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/parity/tests/test_parity_catalog.py")
     add_test(NAME tool_catalog COMMAND "${Python3_EXECUTABLE}" "${sdk_root}/tests/test_tool_catalog.py")
     add_test(NAME native_protocol COMMAND "${Python3_EXECUTABLE}" "${sdk_root}/tests/native_protocol_smoke.py"
         $<TARGET_FILE:cppautogui-control>)

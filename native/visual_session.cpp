@@ -2,13 +2,17 @@
 
 #include "capture.hpp"
 #include "catalog.hpp"
+#include "parity/errors.hpp"
+#include "parity/session.hpp"
 
 #include <autogui/mcp_session.hpp>
 
 #include <chrono>
 #include <cstdint>
 #include <cstdlib>
+#include <exception>
 #include <filesystem>
+#include <initializer_list>
 #include <memory>
 #include <optional>
 #include <stdexcept>
@@ -60,6 +64,7 @@ class CaptureBackend final : public autogui::Backend {
 struct ToolResult {
     json data;
     std::optional<std::string> png_base64;
+    bool is_error{false};
 
     ToolResult(json data, std::optional<std::string> image = std::nullopt)
         : data(std::move(data)), png_base64(std::move(image)) {}
@@ -78,6 +83,64 @@ bool requires_capture(const std::string& name) {
     return name == "click_at" || name == "pointer_move" || name == "drag" || name == "scroll";
 }
 
+// Each call takes exactly one of two routes. The parity route implements the
+// rsautogui 3e52013 contract for all 27 of its tools. The legacy route keeps
+// the cppautogui 0.3.2 argument shapes (primary-monitor capture and pointer
+// input, flattened run steps, screen_size) working unchanged.
+enum class Route { legacy, parity };
+
+bool has(const json& arguments, const char* key) {
+    return arguments.is_object() && arguments.contains(key);
+}
+
+bool has_any(const json& arguments, std::initializer_list<const char*> keys) {
+    for (const auto* key : keys) {
+        if (has(arguments, key)) return true;
+    }
+    return false;
+}
+
+Route route_of(const std::string& name, const json& arguments) {
+    if (!parity::Session::handles(name)) {
+        return Route::legacy; // screen_size, and unknown names for the legacy error
+    }
+    if (name == "capture" || requires_capture(name)) {
+        return has_any(arguments, {"target", "display"}) ? Route::parity : Route::legacy;
+    }
+    if (name == "wait_change") {
+        return has_any(arguments, {"target", "display", "region", "threshold", "tolerance",
+                                   "settle_ms", "timeout"})
+                   ? Route::parity : Route::legacy;
+    }
+    if (name == "type_text") {
+        return has(arguments, "target") ? Route::parity : Route::legacy;
+    }
+    if (name == "hotkey") {
+        return has_any(arguments, {"target", "presses"}) ? Route::parity : Route::legacy;
+    }
+    if (name == "screensaver") {
+        return has(arguments, "action") ? Route::parity : Route::legacy;
+    }
+    if (name == "run") {
+        // rsautogui steps carry their arguments in "arguments"; 0.3.2 steps are flattened.
+        if (has_any(arguments, {"image", "settle_ms"})) return Route::parity;
+        if (has(arguments, "steps") && arguments.at("steps").is_array()) {
+            for (const auto& step : arguments.at("steps")) {
+                if (has(step, "arguments")) return Route::parity;
+            }
+        }
+        return Route::legacy;
+    }
+    return Route::parity;
+}
+
+// Tools that leave the latest capture proof usable (rsautogui Session::dispatch,
+// plus the read-only screen_size extension).
+bool preserves_proof(const std::string& name) {
+    return requires_capture(name) || name == "drag_path" || name == "cursor_position"
+        || name == "session_status" || name == "run" || name == "screen_size";
+}
+
 } // namespace
 
 std::filesystem::path action_log_directory() {
@@ -91,13 +154,14 @@ class VisualSession::Impl {
   public:
     explicit Impl(std::unique_ptr<CaptureBackend> backend)
         : backend_(*backend), gui_(std::move(backend)), logger_(action_log_directory()),
-          session_(gui_, stop_, &logger_) {
+          session_(gui_, stop_, &logger_), parity_(gui_, stop_) {
         stop_.arm();
     }
 
     json call(const std::string& name, const json& arguments) {
+        const bool parity_route = route_of(name, arguments) == Route::parity;
         try {
-            auto result = dispatch(name, arguments, 0);
+            auto result = dispatch_any(name, arguments, 0);
             auto content = json::array({{{"type", "text"}, {"text", result.data.dump()}}});
             if (result.png_base64) {
                 content.push_back({
@@ -109,22 +173,96 @@ class VisualSession::Impl {
             return {
                 {"content", std::move(content)},
                 {"structuredContent", std::move(result.data)},
-                {"isError", false},
+                {"isError", result.is_error},
             };
+        } catch (...) {
+            if (parity_route) {
+                // rsautogui error contract: stable code, message, hint, retryable.
+                return parity::error_result(std::current_exception());
+            }
+            return legacy_error(std::current_exception());
+        }
+    }
+
+  private:
+    static json legacy_error(const std::exception_ptr& failure) {
+        try {
+            std::rethrow_exception(failure);
         } catch (const Error& error) {
             return error_result(autogui::error_code_name(error.code()), error.what());
         } catch (const std::invalid_argument& error) {
             return error_result("invalid_argument", error.what());
         } catch (const std::exception&) {
             return error_result("internal", "Tool execution failed");
+        } catch (...) {
+            return error_result("internal", "Tool execution failed");
         }
     }
 
-  private:
     struct ImageProof {
         std::string token;
         CaptureGeometry geometry;
     };
+
+    void drop_legacy_proof() noexcept {
+        session_.invalidate_capture_proof();
+        image_proof_.reset();
+    }
+
+    // One authority for both kinds of proof: only the latest capture is ever
+    // usable, a pointer attempt on one route consumes the other route's proof,
+    // and any tool that can change focus, pixels or references clears both.
+    void settle_proofs(const std::string& name, Route route) noexcept {
+        const bool pointer = requires_capture(name) || name == "drag_path";
+        if (!pointer && preserves_proof(name)) return;
+        if (route == Route::parity) {
+            drop_legacy_proof(); // parity::Session::call applies the same rule to its own proof
+        } else {
+            parity_.capture.reset();
+        }
+    }
+
+    bool parity_proof_ready() const {
+        return parity_.capture
+            && parity_.now() - parity_.capture->taken < std::chrono::seconds{60};
+    }
+
+    ToolResult dispatch_any(const std::string& name, const json& arguments, std::size_t depth) {
+        const auto route = route_of(name, arguments);
+        settle_proofs(name, route);
+        if (route == Route::legacy) {
+            return dispatch(name, arguments, depth);
+        }
+        const auto started = std::chrono::steady_clock::now();
+        const auto log = [&](bool ok, std::string_view code = {}) {
+            const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::steady_clock::now() - started);
+            // Arguments may hold typed or pasted text; record none of them.
+            logger_.record(name, "{}", ok, elapsed.count(), code);
+        };
+        try {
+            auto result = parity_.call(name, arguments);
+            if (name == "session_status" || name == "cursor_position") {
+                // Keep the fields 0.3.2 clients read next to the rsautogui ones.
+                const auto legacy = invoke(name, json::object());
+                for (const auto& [key, value] : legacy.items()) {
+                    if (!result.data.contains(key)) result.data[key] = value;
+                }
+            }
+            if (name == "session_status") {
+                result.data["run_depth"] = depth;
+                result.data["has_capture_proof"] = proof_ready() || parity_proof_ready();
+            }
+            const auto code = result.is_error ? result.data.value("code", std::string{}) : std::string{};
+            log(!result.is_error, code);
+            ToolResult converted(std::move(result.data), std::move(result.png_base64));
+            converted.is_error = result.is_error;
+            return converted;
+        } catch (...) {
+            log(false, parity::report(std::current_exception()).code);
+            throw;
+        }
+    }
 
     ToolResult dispatch(const std::string& name, const json& arguments, std::size_t depth) {
         try {
@@ -149,7 +287,7 @@ class VisualSession::Impl {
         auto result = invoke(name, arguments);
         if (name == "session_status") {
             result["run_depth"] = depth;
-            result["has_capture_proof"] = proof_ready();
+            result["has_capture_proof"] = proof_ready() || parity_proof_ready();
         }
         return ToolResult(std::move(result));
     }
@@ -275,7 +413,7 @@ class VisualSession::Impl {
                     }
                     step_arguments["capture_id"] = *last_capture;
                 }
-                auto result = dispatch(name, step_arguments, depth + 1);
+                auto result = dispatch_any(name, step_arguments, depth + 1);
                 if (name == "capture") {
                     last_capture = result.data.at("capture_id").get<std::string>();
                 }
@@ -304,6 +442,7 @@ class VisualSession::Impl {
     autogui::ActionLogger logger_;
     autogui::McpSession session_;
     std::optional<ImageProof> image_proof_;
+    parity::Session parity_;
 };
 
 VisualSession::VisualSession() : impl_(std::make_unique<Impl>(std::make_unique<CaptureBackend>())) {}

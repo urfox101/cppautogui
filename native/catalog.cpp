@@ -1,5 +1,6 @@
 #include "catalog.hpp"
 #include "catalog_data.hpp"
+#include "parity/session.hpp"
 
 #include <algorithm>
 #include <limits>
@@ -10,6 +11,17 @@ using nlohmann::json;
 
 const json& tool_catalog() {
     static const auto catalog = json::parse(tool_definitions);
+    return catalog;
+}
+
+const json& served_catalog() {
+    static const auto catalog = [] {
+        auto tools = parity::Session::definitions();
+        for (const auto& tool : tool_catalog()) {
+            if (tool.at("name") == "screen_size") tools.push_back(tool);
+        }
+        return tools;
+    }();
     return catalog;
 }
 

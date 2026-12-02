@@ -42,7 +42,7 @@ On Windows, the tested example links with MinGW-w64 GCC 16.2 UCRT using `windows
 
 ### Windows native visual MCP (0.3.3 development build)
 
-The Windows source under `native/` links the 0.3.2 C++ SDK. Its `mcp` command exposes the original 13 tools with input schemas. Call `capture` with `{}` for the full primary screen or `{"max_width":960}` for a smaller image. The result includes a PNG image block plus `structuredContent.image`, `region`, `scale`, and a single-use `capture_id` valid for 60 seconds. Send `pointer_move`, `click_at`, or `drag` coordinates in pixels of the returned image. The server maps them to physical desktop pixels. A `run` batch returns each step's metadata and the last captured PNG. Use `screen_size` and `cursor_position` for physical pixels without capturing an image.
+The Windows source under `native/` links the 0.3.2 C++ SDK. Its `mcp` command serves the rsautogui tool contract described in the next section and still accepts the original 13 tools' arguments. With the original arguments, call `capture` with `{}` for the full primary screen or `{"max_width":960}` for a smaller image. The result includes a PNG image block plus `structuredContent.image`, `region`, `scale`, and a single-use `capture_id` valid for 60 seconds. Send `pointer_move`, `click_at`, or `drag` coordinates in pixels of the returned image. The server maps them to physical desktop pixels. A `run` batch returns each step's metadata and the last captured PNG. Use `screen_size` and `cursor_position` for physical pixels without capturing an image.
 
 Build on Windows x64 with CMake, Ninja and the **GCC 12 POSIX/MSVCRT** compiler used by the static SDK. The CI workflow pins the WinLibs 12.2.0 archive and checksum. Put that compiler's `bin` directory on your build shell's PATH. Configure, run tests, and stage the replacement CLI before building the installer:
 
@@ -55,6 +55,37 @@ cmake --install dist/visual-native --prefix dist/visual-stage
 ```
 
 The first configuration downloads the checksum-pinned nlohmann/json 3.12.0 header. For an offline build, place the upstream release's `json.hpp` at `dist/visual-native/deps/nlohmann/json.hpp` before configuring. On an interactive Windows desktop, `python tests/visual_mcp_smoke.py dist/visual-native/cppautogui-control.exe` validates actual pixels using a temporary test window. Add `--pointer` to test pointer routing in that window with the mouse idle. Run the development CLI directly with `dist\visual-native\cppautogui-control.exe mcp`, or install the resulting per-user setup. The v0.3.2 downloads above and Linux SDK retain their original behavior.
+
+### rsautogui tool contract
+
+`tools/list` returns the 27 tool definitions of rsautogui at commit 3e52013 unchanged (name, title, description, input and output schema, read-only annotation), followed by the `screen_size` extension. The reference copy is `native/parity/rsautogui_tools.json`. The tools are:
+
+- **Session and displays:** `session_status`, `cursor_position`, `displays_list`, `display_capture`.
+- **Windows:** `windows_list`, `window_wait`, `window_control`, `window_to_display`, `app_launch`.
+- **Capture and pointer:** `capture`, `click_at`, `pointer_move`, `drag`, `drag_path`, `scroll`, `wait_change`.
+- **Recognition:** `locate`, `click_image`.
+- **Keyboard and clipboard:** `type_text`, `hotkey`, `paste_text`.
+- **UI Automation:** `ui_snapshot`, `ui_click`, `ui_set_value`, `ui_wait`.
+- **Other:** `screensaver`, `run`.
+
+List windows or displays first. Each listing returns references (`w1-0`, `d1-0`) that are valid for this connection until the next listing. Pass a reference as `target` or `display`. A capture returns a `capture_id` that one pointer call may use within 60 seconds. Only the latest capture is usable, and any call that can change focus, pixels or references retires it. Before a click the server compares the pixels around the point with the capture and refuses when they changed. Errors return `structuredContent` with `code`, `message`, `hint` and `retryable`. `app_launch` is refused unless the server's environment has `AUTOGUI_ALLOW_LAUNCH=1`. Ctrl+Alt+F12 stops all input for the rest of the connection.
+
+Calls in the 0.3.2 shape take the earlier code path with its earlier results. The server picks the path from the arguments:
+
+| Tool | 0.3.2 shape, still accepted | rsautogui shape |
+|---|---|---|
+| `capture`, `click_at`, `pointer_move`, `drag`, `scroll` | no `target` and no `display` (primary monitor; `drag` uses `x1`/`y1`/`x2`/`y2`, `scroll` uses `dx`/`dy`) | `target` or `display` given |
+| `type_text` | no `target` | `target` given |
+| `hotkey` | no `target` and no `presses` | `target` or `presses` given |
+| `wait_change` | only `timeout_ms`, or no arguments | any of `target`, `display`, `region`, `threshold`, `tolerance`, `settle_ms`, `timeout` |
+| `screensaver` | no `action` | `action` given |
+| `run` | steps with flattened arguments | `image` or `settle_ms` given, or a step with `arguments` |
+
+`session_status` and `cursor_position` return the rsautogui fields together with the 0.3.2 ones. A capture from either path retires a capture from the other.
+
+Differences from rsautogui: the server writes one action-log entry per call without the call's arguments and shows no on-screen notice. `screensaver pause` runs inside the server, so if the server is killed while a pause is active, run `screensaver` with `resume` from a new connection to restore the Windows setting. Scaled PNGs are produced by the Windows Imaging Component, so their pixels can differ slightly from rsautogui's, while their size and coordinate mapping are the same.
+
+`python tests/parity_mcp_smoke.py dist/visual-native/cppautogui-control.exe` checks this contract using read-only tools. Add `--pointer` to also move the pointer through a display capture.
 
 ### Rebuild the published 0.3.2 installer
 

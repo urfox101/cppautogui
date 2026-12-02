@@ -54,7 +54,7 @@ public:
                 {"serverInfo", {{"name", "cppautogui-control"}, {"version", version}}}});
         }
         if (!ready_) return rpc_error(id, -32002, "Initialize and send notifications/initialized first");
-        if (method == "tools/list") return rpc_result(id, {{"tools", tool_catalog()}});
+        if (method == "tools/list") return rpc_result(id, {{"tools", served_catalog()}});
         if (method != "tools/call") return rpc_error(id, -32601, "Method not found");
         if (!req.contains("params") || !req["params"].is_object())
             return rpc_error(id, -32602, "Expected tool parameters");
