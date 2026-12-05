@@ -100,6 +100,25 @@ class CaptureBackend final : public autogui::Backend {
         }
     }
 
+    using ButtonMask = std::array<bool, 3>;
+    [[nodiscard]] ButtonMask pressed_buttons() const noexcept { return mouse_down_; }
+    // Unwinds a failed call: releases buttons pressed since `entry`, except
+    // the ones in `keep` (holds a client asked for with mouse_down).
+    void release_buttons_pressed_since(const ButtonMask& entry, const ButtonMask& keep) noexcept {
+        constexpr std::array buttons{autogui::MouseButton::Left, autogui::MouseButton::Right,
+                                     autogui::MouseButton::Middle};
+        for (const auto id : buttons) {
+            const auto i = static_cast<std::size_t>(id);
+            if (mouse_down_[i] && !entry[i] && !keep[i]) {
+                try {
+                    button(id, false);
+                } catch (...) {
+                    // Keep the original action error. Shutdown can retry release.
+                }
+            }
+        }
+    }
+
   private:
     std::array<bool, 3> mouse_down_{};
     std::unique_ptr<autogui::Backend> backend_ = autogui::make_default_backend();
@@ -279,6 +298,13 @@ class VisualSession::Impl {
     ToolResult with_activity(const std::string& name, const json& arguments, std::size_t depth,
                              Execute&& execute) {
         const auto started = std::chrono::steady_clock::now();
+        // A failed call unwinds only the buttons it pressed itself; buttons
+        // held across calls with mouse_down stay down (PR #6 review).
+        const auto entry_buttons = backend_.pressed_buttons();
+        const auto unwind = [&]() noexcept {
+            backend_.release_buttons_pressed_since(entry_buttons,
+                                                   parity::cua_held_button_mask(parity_));
+        };
         const auto settings = activity_settings();
         [[maybe_unused]] const auto activity = notice_.begin(settings.overlay);
         const auto log = [&](bool ok, std::string_view code = {}) {
@@ -291,34 +317,33 @@ class VisualSession::Impl {
         try {
             auto result = execute();
             if (result.is_error) {
-                release_mouse_buttons();
+                unwind();
             }
             log(!result.is_error, result.is_error ? result.data.value("code", std::string{}) : "");
             return result;
         } catch (const Error& error) {
             if (error.code() == ErrorCode::Stopped) {
                 backend_.stop->trip();
+                // The stop chord ends every hold. The ledger keeps any button
+                // whose release fails; the backend then retries the rest.
+                parity::cua_release_held_inputs(parity_);
+                backend_.release_mouse_buttons();
+            } else {
+                unwind();
             }
-            release_mouse_buttons();
             log(false, autogui::error_code_name(error.code()));
             throw;
         } catch (const std::invalid_argument&) {
-            release_mouse_buttons();
+            unwind();
             log(false, "invalid_argument");
             throw;
         } catch (...) {
-            release_mouse_buttons();
+            unwind();
             log(false, "internal");
             throw;
         }
     }
 
-    // Releases every mouse button after a failed call; the cua ledger then
-    // holds no button either.
-    void release_mouse_buttons() noexcept {
-        backend_.release_mouse_buttons();
-        parity::cua_forget_held_buttons(parity_);
-    }
 
     ToolResult dispatch_parity(const std::string& name, const json& arguments, std::size_t depth,
                                const parity::Check& check = {}) {

@@ -187,12 +187,8 @@ void held_button_validation() {
                  "already held"));
     held.check_unpress(MouseButton::Left);
     CHECK(held.held_json() == json({{"held_keys", json::array()}, {"held_buttons", {"left"}}}));
-    // After the server releases every button on a failed call, the ledger
-    // must forget them so the button can be pressed again (PR #6 review).
-    held.forget_buttons();
-    CHECK(held.held_json() == json({{"held_keys", json::array()}, {"held_buttons", json::array()}}));
-    held.check_press(MouseButton::Left);
-    held.press_button(MouseButton::Left, fake.ops());
+    CHECK(held.holds(MouseButton::Left));
+    CHECK(!held.holds(MouseButton::Middle));
 }
 
 void press_failure_releases() {

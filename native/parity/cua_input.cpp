@@ -124,6 +124,10 @@ void HeldInputs::release_key(const std::string& canonical, const InputOps& ops) 
     std::erase(keys_, canonical);
 }
 
+bool HeldInputs::holds(MouseButton button) const noexcept {
+    return std::find(buttons_.begin(), buttons_.end(), button) != buttons_.end();
+}
+
 void HeldInputs::release_button(MouseButton button, const InputOps& ops) {
     ops.release_button(button);
     std::erase(buttons_, button);
@@ -362,10 +366,19 @@ ToolResult call_cua_input(Session& session, const std::string& name, const json&
     throw Error(ErrorCode::InvalidArgument, "unknown tool");
 }
 
-void cua_forget_held_buttons(Session& session) noexcept {
-    if (session.modules().has("input")) {
-        input_state(session).held.forget_buttons();
+std::array<bool, 3> cua_held_button_mask(Session& session) noexcept {
+    std::array<bool, 3> mask{};
+    try {
+        if (session.modules().has("input")) {
+            const auto& held = input_state(session).held;
+            for (const auto button : {MouseButton::Left, MouseButton::Right, MouseButton::Middle}) {
+                mask[static_cast<std::size_t>(button)] = held.holds(button);
+            }
+        }
+    } catch (...) {
+        // An unknown ledger holds nothing.
     }
+    return mask;
 }
 
 void cua_release_held_inputs(Session& session) noexcept {

@@ -56,9 +56,7 @@ class HeldInputs {
     // then keys in reverse press order. Inputs whose release throws stay
     // recorded; never throws.
     Released release_all(const InputOps& ops) noexcept;
-    // Forgets every held button without sending input, for when the server
-    // has already released all mouse buttons after a failed call.
-    void forget_buttons() noexcept { buttons_.clear(); }
+    [[nodiscard]] bool holds(autogui::MouseButton button) const noexcept;
 
     [[nodiscard]] bool empty() const noexcept { return keys_.empty() && buttons_.empty(); }
     [[nodiscard]] const std::vector<std::string>& keys() const noexcept { return keys_; }

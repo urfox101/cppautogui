@@ -8,6 +8,7 @@
 #include <cstddef>
 #include <functional>
 #include <optional>
+#include <array>
 #include <string>
 #include <string_view>
 
@@ -43,9 +44,10 @@ ToolResult call_cua_input(Session&, const std::string& name, const json& args, c
 // the chord, held input is released when the next tool call (of any kind)
 // returns or the connection ends, not at the moment the chord is pressed.
 void cua_release_held_inputs(Session&) noexcept;
-// Forgets held buttons without sending input. VisualSession calls it after it
-// releases every mouse button because a call failed, so the ledger matches.
-void cua_forget_held_buttons(Session&) noexcept;
+// The buttons held by mouse_down, indexed by autogui::MouseButton. A failed
+// call must not release them; only the stop chord, mouse_up, release_inputs
+// and the end of the connection do.
+[[nodiscard]] std::array<bool, 3> cua_held_button_mask(Session&) noexcept;
 // cua_clipboard.cpp: clipboard_read, clipboard_write
 ToolResult call_cua_clipboard(Session&, const std::string& name, const json& args, const Check&);
 // cua_observe.cpp: zoom, get_window_state, list_apps, health_report
