@@ -107,6 +107,9 @@ if(BUILD_TESTING)
     add_test(NAME parity_mcp COMMAND "${Python3_EXECUTABLE}" "${sdk_root}/tests/parity_mcp_smoke.py"
         $<TARGET_FILE:cppautogui-control>)
     set_tests_properties(parity_mcp PROPERTIES ENVIRONMENT "AUTOGUI_OVERLAY=0;AUTOGUI_ACTION_LOG=0")
+    add_test(NAME cua_mcp COMMAND "${Python3_EXECUTABLE}" "${sdk_root}/tests/cua_mcp_smoke.py"
+        $<TARGET_FILE:cppautogui-control>)
+    set_tests_properties(cua_mcp PROPERTIES ENVIRONMENT "AUTOGUI_OVERLAY=0;AUTOGUI_ACTION_LOG=0")
     add_test(NAME parity_catalog COMMAND "${Python3_EXECUTABLE}"
         "${CMAKE_CURRENT_SOURCE_DIR}/parity/tests/test_parity_catalog.py")
     add_test(NAME tool_catalog COMMAND "${Python3_EXECUTABLE}" "${sdk_root}/tests/test_tool_catalog.py")

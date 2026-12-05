@@ -57,6 +57,8 @@ jobs:
           python tests/desktop_safety_smoke.py dist/visual-native/cppautogui-control.exe
       - name: Verify screensaver recovery after forced server exit
         run: python tests/screensaver_watchdog_smoke.py dist/visual-native/cppautogui-control.exe --live
+      - name: Verify the cua extension tools in the runner desktop
+        run: python tests/cua_mcp_smoke.py dist/visual-native/cppautogui-control.exe --pointer
       - name: Install and uninstall the native Windows build
         run: |
           $setup = ./packaging/build-windows-installer.ps1 -Version 0.4.0 -DistributionRoot dist/visual-stage

@@ -10,7 +10,7 @@
         "directory": {
           "type": "string",
           "minLength": 1,
-          "description": "Absolute folder for the trajectory; created if missing. Default: %LOCALAPPDATA%\\AutoGui\recordings\\<UTC time>."
+          "description": "Absolute folder for the trajectory; created if missing. Default: %LOCALAPPDATA%\\AutoGui\\recordings\\<UTC time>."
         },
         "images": {
           "type": "boolean",
