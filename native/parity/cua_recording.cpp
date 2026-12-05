@@ -385,7 +385,7 @@ ToolResult cua_record_call(Session& session, const std::string& name, const json
     }
     Entry entry;
     entry.tool = name;
-    entry.depth = depth.value_or(session.depth());
+    entry.depth = depth.value_or(session.outer_depth() + session.depth());
     entry.started = std::chrono::system_clock::now();
     entry.arguments = arguments;
     const auto begin = std::chrono::steady_clock::now();

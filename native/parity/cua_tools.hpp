@@ -43,6 +43,9 @@ ToolResult call_cua_input(Session&, const std::string& name, const json& args, c
 // the chord, held input is released when the next tool call (of any kind)
 // returns or the connection ends, not at the moment the chord is pressed.
 void cua_release_held_inputs(Session&) noexcept;
+// Forgets held buttons without sending input. VisualSession calls it after it
+// releases every mouse button because a call failed, so the ledger matches.
+void cua_forget_held_buttons(Session&) noexcept;
 // cua_clipboard.cpp: clipboard_read, clipboard_write
 ToolResult call_cua_clipboard(Session&, const std::string& name, const json& args, const Check&);
 // cua_observe.cpp: zoom, get_window_state, list_apps, health_report

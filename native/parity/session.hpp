@@ -112,6 +112,10 @@ class Session {
 
     // Nesting depth of call(); above zero while `run` executes its steps.
     [[nodiscard]] std::size_t depth() const noexcept { return depth_; }
+    // Batch depth of the caller around this Session, set while a flattened
+    // 0.3.2 `run` step enters Session::call; recordings add it to depth().
+    [[nodiscard]] std::size_t outer_depth() const noexcept { return outer_depth_; }
+    void set_outer_depth(std::size_t depth) noexcept { outer_depth_ = depth; }
 
     // True when this Session implements `name`.
     [[nodiscard]] static bool handles(std::string_view name) noexcept;
@@ -144,6 +148,7 @@ class Session {
     std::uint64_t display_generation_{0};
     std::uint64_t capture_generation_{0};
     std::size_t depth_{0};
+    std::size_t outer_depth_{0};
     std::unique_ptr<ModuleState> modules_;
 };
 

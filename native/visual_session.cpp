@@ -175,7 +175,8 @@ Route route_of(const std::string& name, const json& arguments) {
 bool preserves_proof(const std::string& name) {
     return requires_capture(name) || name == "drag_path" || name == "cursor_position"
         || name == "session_status" || name == "run" || name == "screen_size"
-        || parity::cua_preserves_proof(name);
+        // get_window_state issues a new parity proof, so the legacy one goes.
+        || (parity::cua_preserves_proof(name) && name != "get_window_state");
 }
 
 } // namespace
@@ -290,7 +291,7 @@ class VisualSession::Impl {
         try {
             auto result = execute();
             if (result.is_error) {
-                backend_.release_mouse_buttons();
+                release_mouse_buttons();
             }
             log(!result.is_error, result.is_error ? result.data.value("code", std::string{}) : "");
             return result;
@@ -298,22 +299,40 @@ class VisualSession::Impl {
             if (error.code() == ErrorCode::Stopped) {
                 backend_.stop->trip();
             }
-            backend_.release_mouse_buttons();
+            release_mouse_buttons();
             log(false, autogui::error_code_name(error.code()));
             throw;
         } catch (const std::invalid_argument&) {
-            backend_.release_mouse_buttons();
+            release_mouse_buttons();
             log(false, "invalid_argument");
             throw;
         } catch (...) {
-            backend_.release_mouse_buttons();
+            release_mouse_buttons();
             log(false, "internal");
             throw;
         }
     }
 
+    // Releases every mouse button after a failed call; the cua ledger then
+    // holds no button either.
+    void release_mouse_buttons() noexcept {
+        backend_.release_mouse_buttons();
+        parity::cua_forget_held_buttons(parity_);
+    }
+
     ToolResult dispatch_parity(const std::string& name, const json& arguments, std::size_t depth,
                                const parity::Check& check = {}) {
+        // A flattened 0.3.2 run step reaches Session::call at depth 0; record
+        // it at this batch depth instead.
+        struct OuterDepth {
+            parity::Session& session;
+            std::size_t saved;
+            OuterDepth(parity::Session& s, std::size_t depth) noexcept
+                : session(s), saved(s.outer_depth()) { s.set_outer_depth(depth); }
+            ~OuterDepth() { session.set_outer_depth(saved); }
+            OuterDepth(const OuterDepth&) = delete;
+            OuterDepth& operator=(const OuterDepth&) = delete;
+        } const outer{parity_, depth};
         const auto step = [this, depth](const std::string& tool, const json& args,
                                         const parity::Check& guard) {
             // A structured batch always uses the parity contract for its steps.

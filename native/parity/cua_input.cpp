@@ -362,6 +362,12 @@ ToolResult call_cua_input(Session& session, const std::string& name, const json&
     throw Error(ErrorCode::InvalidArgument, "unknown tool");
 }
 
+void cua_forget_held_buttons(Session& session) noexcept {
+    if (session.modules().has("input")) {
+        input_state(session).held.forget_buttons();
+    }
+}
+
 void cua_release_held_inputs(Session& session) noexcept {
     try {
         if (!session.modules().has("input")) {

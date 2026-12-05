@@ -194,6 +194,19 @@ def section_recording(executable, pointer):
         require("session_status" in lines[0] and "health_report" in lines[1],
                 "trajectory lines name the recorded tools in call order")
 
+        # A flattened 0.3.2 run records its steps at depth 1, whichever route
+        # each step takes (screen_size: legacy, cursor_position: parity).
+        legacy_folder = os.path.join(root, "legacy_run")
+        with connect(executable) as client:
+            client.ok("start_recording", {"directory": legacy_folder})
+            client.ok("run", {"steps": [{"tool": "screen_size"}, {"tool": "cursor_position"}]})
+            client.ok("stop_recording")
+        entries = [json.loads(line) for line in
+                   Path(legacy_folder, "trajectory.jsonl").read_text(encoding="utf-8").splitlines()]
+        require([(e["tool"], e["depth"]) for e in entries]
+                == [("screen_size", 1), ("cursor_position", 1), ("run", 0)],
+                f"legacy run depths: {[(e['tool'], e['depth']) for e in entries]}")
+
         # Clipboard text must not reach the recording, in raw or JSON-escaped form.
         secret = "cua redaction probe 7f3a"
         redacted_folder = os.path.join(root, "redacted")
