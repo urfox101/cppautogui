@@ -99,6 +99,7 @@ class Session {
     // targets or display references reset it before running (see call()).
     std::optional<CaptureProof> capture{};
 
+
     // Nesting depth of call(); above zero while `run` executes its steps.
     [[nodiscard]] std::size_t depth() const noexcept { return depth_; }
 
@@ -118,6 +119,9 @@ class Session {
     [[nodiscard]] ModuleState& modules() noexcept { return *modules_; }
 
   private:
+    // call() without the extension hooks (cua_around_call).
+    ToolResult dispatch(const std::string& name, const json& arguments, const Check& check);
+
     autogui::AutoGui& gui_;
     autogui::stop::StopLatch& stop_;
     Clock clock_;

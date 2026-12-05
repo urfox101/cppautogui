@@ -82,7 +82,7 @@ if(BUILD_TESTING)
     target_link_options(capture_test PRIVATE -static)
     add_test(NAME png_and_geometry COMMAND capture_test)
     # Tests of the whole parity library.
-    foreach(name core keyboard batch observe)
+    foreach(name core keyboard batch observe cua)
         add_executable(parity_${name}_test parity/tests/${name}_test.cpp)
         target_link_libraries(parity_${name}_test PRIVATE parity_tools)
         target_link_options(parity_${name}_test PRIVATE -static)
