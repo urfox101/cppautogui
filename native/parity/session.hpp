@@ -76,6 +76,8 @@ class Session {
 
     [[nodiscard]] autogui::AutoGui& gui() noexcept { return gui_; }
     [[nodiscard]] std::chrono::steady_clock::time_point now() const;
+    // True once the stop chord was seen (read-only).
+    [[nodiscard]] bool stopped() const noexcept { return stop_.tripped(); }
 
     // Window targets ("w<generation>-<index>"). target() validates that the
     // window still exists; throws InvalidArgument

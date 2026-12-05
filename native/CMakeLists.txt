@@ -53,6 +53,7 @@ set(parity_system_libraries windowscodecs ole32 oleaut32 uuid gdi32 user32 wtsap
     advapi32 shlwapi psapi)
 target_link_libraries(parity_tools PUBLIC autogui_sdk ${parity_system_libraries})
 target_compile_features(parity_tools PUBLIC cxx_std_20)
+target_compile_definitions(parity_tools PRIVATE CPP_AUTOGUI_VERSION="${PROJECT_VERSION}")
 # GCC 12 reports -Wrestrict and -Wmaybe-uninitialized inside libstdc++ and json.hpp at -O2.
 target_compile_options(parity_tools PRIVATE -Wall -Wextra -Wpedantic -Wno-restrict -Wno-maybe-uninitialized)
 target_include_directories(parity_tools PUBLIC parity "${CMAKE_CURRENT_BINARY_DIR}/deps"
@@ -81,7 +82,7 @@ if(BUILD_TESTING)
     target_link_options(capture_test PRIVATE -static)
     add_test(NAME png_and_geometry COMMAND capture_test)
     # Tests of the whole parity library.
-    foreach(name core keyboard batch)
+    foreach(name core keyboard batch observe)
         add_executable(parity_${name}_test parity/tests/${name}_test.cpp)
         target_link_libraries(parity_${name}_test PRIVATE parity_tools)
         target_link_options(parity_${name}_test PRIVATE -static)
