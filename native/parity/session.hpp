@@ -41,6 +41,8 @@ struct ToolResult {
     bool is_error{false};
 };
 
+using StepDispatch = std::function<ToolResult(const std::string&, const json&, const Check&)>;
+
 // Single-use proof of what the agent observed (rsautogui mcp/input.rs).
 // A window capture binds `target` (and optionally `display`); a display
 // capture binds only `display`, with bounds equal to the captured region.
@@ -70,11 +72,19 @@ class Session {
 
     // `gui` and `stop` are owned by the caller and outlive the Session.
     Session(autogui::AutoGui& gui, autogui::stop::StopLatch& stop, Clock clock = {});
+    // Keeps the latch available to UIA jobs that can outlive the calling thread.
+    Session(autogui::AutoGui& gui, std::shared_ptr<autogui::stop::StopLatch> stop, Clock clock = {});
     ~Session();
     Session(const Session&) = delete;
     Session& operator=(const Session&) = delete;
 
     [[nodiscard]] autogui::AutoGui& gui() noexcept { return gui_; }
+    [[nodiscard]] autogui::WindowSettings window_settings() const {
+        return autogui::WindowSettings::from(gui_.settings());
+    }
+    [[nodiscard]] const Check& worker_stop_guard() const noexcept { return worker_stop_guard_; }
+    // All tools that bring a target forward share the desktop's activation path.
+    void activate(const autogui::Window& window, const Check& check);
     [[nodiscard]] std::chrono::steady_clock::time_point now() const;
 
     // Window targets ("w<generation>-<index>"). target() validates that the
@@ -109,7 +119,8 @@ class Session {
     // Runs one tool: applies the stop latch and proof invalidation rules of
     // rsautogui Session::dispatch, then calls the owning module. Throws
     // autogui::Error or std::invalid_argument; never returns an error result.
-    ToolResult call(const std::string& name, const json& arguments, const Check& check = {});
+    ToolResult call(const std::string& name, const json& arguments, const Check& check = {},
+                    const StepDispatch& dispatch_step = {});
 
     // Opaque per-module state (for example the UI Automation client).
     struct ModuleState;
@@ -118,6 +129,7 @@ class Session {
   private:
     autogui::AutoGui& gui_;
     autogui::stop::StopLatch& stop_;
+    Check worker_stop_guard_;
     Clock clock_;
     std::map<std::string, autogui::Window, std::less<>> targets_;
     std::uint64_t generation_{0};

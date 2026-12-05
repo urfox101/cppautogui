@@ -5,12 +5,14 @@
 #include "batch_tools.hpp"
 #include "capture_tools.hpp"
 #include "change_tools.hpp"
+#include "desktop.hpp"
 #include "errors.hpp"
 #include "keyboard_tools.hpp"
 #include "module_state.hpp"
 #include "pointer_tools.hpp"
 #include "screensaver_tools.hpp"
 #include "status_tools.hpp"
+#include "stop_guard.hpp"
 #include "tools_data.hpp"
 #include "ui_state.hpp"
 #include "window_info.hpp"
@@ -130,7 +132,16 @@ autogui::Point CaptureProof::point(const std::optional<std::string>& want_target
 Session::Session(autogui::AutoGui& gui, autogui::stop::StopLatch& stop, Clock clock)
     : gui_(gui), stop_(stop), clock_(std::move(clock)), modules_(std::make_unique<ModuleState>()) {}
 
+Session::Session(autogui::AutoGui& gui, std::shared_ptr<autogui::stop::StopLatch> stop, Clock clock)
+    : Session(gui, *stop, std::move(clock)) {
+    worker_stop_guard_ = [stop = std::move(stop)] { check_stop(*stop); };
+}
+
 Session::~Session() = default;
+
+void Session::activate(const autogui::Window& window, const Check& check) {
+    desktop::apply_action(window, window_settings(), "activate", std::nullopt, check);
+}
 
 std::chrono::steady_clock::time_point Session::now() const {
     return clock_ ? clock_() : std::chrono::steady_clock::now();
@@ -148,8 +159,6 @@ autogui::Window Session::target(const std::string& key) const {
 
 std::vector<json> Session::register_windows(std::vector<autogui::Window> windows,
                                             const Check& check) {
-    // The SDK's "Computer use! Don't move!" notice creates no window, so
-    // there is no overlay to filter out (rsautogui overlay::is_overlay).
     if (windows.size() > 512) {
         throw Error(ErrorCode::InvalidArgument, "over 512 windows; filter by title");
     }
@@ -223,7 +232,8 @@ const json& Session::definitions() {
     return catalog;
 }
 
-ToolResult Session::call(const std::string& name, const json& arguments, const Check& check) {
+ToolResult Session::call(const std::string& name, const json& arguments, const Check& check,
+                         const StepDispatch& dispatch_step) {
     const DepthGuard depth(depth_);
     // Once the stop chord was seen, input stays refused until restart.
     stop_.arm();
@@ -236,11 +246,11 @@ ToolResult Session::call(const std::string& name, const json& arguments, const C
                     (*action == "status" || *action == "resume");
     }
     if (!read_only) {
-        stop_.check();
+        check_stop(stop_);
     }
     const Check outer = check ? check : Check([] {});
     const Check guarded = read_only ? outer : Check([this, outer] {
-        stop_.check();
+        check_stop(stop_);
         outer();
     });
     // Readiness queries preserve the proof; calls that can change focus,
@@ -285,8 +295,10 @@ ToolResult Session::call(const std::string& name, const json& arguments, const C
     }
     if (name == "run") {
         auto result = call_batch(*this, name, arguments, guarded,
-                                 [this, &guarded](const std::string& tool, const json& args) {
-                                     return call(tool, args, guarded);
+                                 [this, &guarded, &dispatch_step](const std::string& tool,
+                                                                 const json& args) {
+                                     return dispatch_step ? dispatch_step(tool, args, guarded)
+                                                          : call(tool, args, guarded);
                                  });
         result.is_error = run_is_error(result);
         return result;

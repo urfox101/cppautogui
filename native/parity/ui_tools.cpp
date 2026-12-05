@@ -725,10 +725,10 @@ std::optional<std::intptr_t> root_window_at(autogui::Point point) {
 // Activates `window`, re-resolves `node` (activation can move it) and clicks
 // its centre after foreground, primary-screen and hit-test checks. The
 // library click keeps the corner fail-safe.
-UiNode real_click(autogui::AutoGui& gui, uia::UiAutomation& ui, const autogui::Window& window,
+UiNode real_click(Session& session, uia::UiAutomation& ui, const autogui::Window& window,
                   const UiNode& node, const uia::Check& check) {
-    check();
-    window.activate();
+    session.activate(window, check);
+    auto& gui = session.gui();
     active(window);
     UiNode fresh = ui.resolve_within(window, ui::pin(node), ui::kUiTimeout, check);
     // Clip to the primary screen exactly as capture/click_at do.
@@ -738,13 +738,15 @@ UiNode real_click(autogui::AutoGui& gui, uia::UiAutomation& ui, const autogui::W
     active(window);
     ui::require_uncovered(root_window_at(point), window.hwnd());
     gui.move_to(point.x, point.y);
+    check();
+    active(window);
     gui.click();
     return fresh;
 }
 
 uia::Mutation mutation(Session& session) {
     return uia::Mutation{[&session] { session.gui().check_safety(); },
-                         session.gui().settings().pause};
+                         session.gui().settings().pause, session.worker_stop_guard()};
 }
 
 } // namespace
@@ -805,7 +807,7 @@ ToolResult call_ui(Session& session, const std::string& name, const json& args, 
         const ui::Method method = ui::method(node, action);
         guarded();
         if (method.click) {
-            node = real_click(session.gui(), ui, window, node, guarded);
+            node = real_click(session, ui, window, node, guarded);
         } else {
             node = ui.act_within(window, ui::pin(node), method.action, ui::kUiTimeout, guarded,
                                  mutation(session));

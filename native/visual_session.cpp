@@ -1,17 +1,20 @@
 #include "visual_session.hpp"
 
+#include "action_notice.hpp"
+#include "activity_log.hpp"
 #include "capture.hpp"
 #include "catalog.hpp"
 #include "parity/errors.hpp"
+#include "parity/pointer_tools.hpp"
 #include "parity/session.hpp"
+#include "parity/stop_guard.hpp"
 
 #include <autogui/mcp_session.hpp>
 
+#include <array>
 #include <chrono>
 #include <cstdint>
-#include <cstdlib>
 #include <exception>
-#include <filesystem>
 #include <initializer_list>
 #include <memory>
 #include <optional>
@@ -34,12 +37,32 @@ class CaptureBackend final : public autogui::Backend {
         std::optional<EncodedCapture> encoded;
     };
 
+    ~CaptureBackend() override { release_mouse_buttons(); }
+
     [[nodiscard]] autogui::Point mouse_pos() const override { return backend_->mouse_pos(); }
-    void move_mouse(autogui::Point point) override { backend_->move_mouse(point); }
-    void button(autogui::MouseButton button, bool down) override { backend_->button(button, down); }
-    void scroll(std::int32_t dy, std::int32_t dx) override { backend_->scroll(dy, dx); }
-    void key(std::string_view name, bool down) override { backend_->key(name, down); }
-    void text(std::string_view value) override { backend_->text(value); }
+    void move_mouse(autogui::Point point) override {
+        parity::check_stop(*stop);
+        backend_->move_mouse(point);
+    }
+    void button(autogui::MouseButton button, bool down) override {
+        if (down) parity::check_stop(*stop);
+        backend_->button(button, down);
+        mouse_down_[static_cast<std::size_t>(button)] = down;
+    }
+    void scroll(std::int32_t dy, std::int32_t dx) override {
+        parity::check_stop(*stop);
+        backend_->scroll(dy, dx);
+    }
+    void key(std::string_view name, bool down) override {
+        if (down) parity::check_stop(*stop);
+        backend_->key(name, down);
+    }
+    void text(std::string_view value) override {
+        parity::type_chunks(value, [this](std::string_view chunk) {
+            parity::check_stop(*stop);
+            backend_->text(chunk);
+        });
+    }
     [[nodiscard]] autogui::Size screen_size() const override { return backend_->screen_size(); }
 
     [[nodiscard]] autogui::Screenshot capture(std::optional<autogui::Rect> region) const override {
@@ -55,21 +78,33 @@ class CaptureBackend final : public autogui::Backend {
         return frame;
     }
 
+    // Shared by the SDK dispatcher, native dispatcher and overlay. Key and
+    // button releases above stay available to unwind an interrupted action.
+    const std::shared_ptr<autogui::stop::StopLatch> stop = std::make_shared<autogui::stop::StopLatch>();
     mutable std::optional<Request> request;
 
+    // The old SDK can report a failure after it has sent mouse-down. Recover
+    // only buttons this backend actually pressed, including on stop or unwind.
+    void release_mouse_buttons() noexcept {
+        constexpr std::array buttons{autogui::MouseButton::Left, autogui::MouseButton::Right,
+                                     autogui::MouseButton::Middle};
+        for (const auto id : buttons) {
+            if (mouse_down_[static_cast<std::size_t>(id)]) {
+                try {
+                    button(id, false);
+                } catch (...) {
+                    // Keep the original action error. Shutdown can retry release.
+                }
+            }
+        }
+    }
+
   private:
+    std::array<bool, 3> mouse_down_{};
     std::unique_ptr<autogui::Backend> backend_ = autogui::make_default_backend();
 };
 
-struct ToolResult {
-    json data;
-    std::optional<std::string> png_base64;
-    bool is_error{false};
-
-    ToolResult(json data, std::optional<std::string> image = std::nullopt)
-        : data(std::move(data)), png_base64(std::move(image)) {}
-};
-
+using parity::ToolResult;
 
 json error_result(std::string_view code, std::string_view message) {
     return {
@@ -143,19 +178,12 @@ bool preserves_proof(const std::string& name) {
 
 } // namespace
 
-std::filesystem::path action_log_directory() {
-    if (const auto* local = _wgetenv(L"LOCALAPPDATA"); local && *local) {
-        return std::filesystem::path(local) / L"AutoGui" / L"logs";
-    }
-    return std::filesystem::path(L"cppautogui") / L"logs";
-}
-
 class VisualSession::Impl {
   public:
     explicit Impl(std::unique_ptr<CaptureBackend> backend)
-        : backend_(*backend), gui_(std::move(backend)), logger_(action_log_directory()),
-          session_(gui_, stop_, &logger_), parity_(gui_, stop_) {
-        stop_.arm();
+        : backend_(*backend), gui_(std::move(backend)), notice_(*backend_.stop),
+          session_(gui_, *backend_.stop), parity_(gui_, backend_.stop) {
+        backend_.stop->arm();
     }
 
     json call(const std::string& name, const json& arguments) {
@@ -230,41 +258,79 @@ class VisualSession::Impl {
     ToolResult dispatch_any(const std::string& name, const json& arguments, std::size_t depth) {
         const auto route = route_of(name, arguments);
         settle_proofs(name, route);
-        if (route == Route::legacy) {
-            return dispatch(name, arguments, depth);
-        }
+        return with_activity(name, arguments, depth, [&] {
+            return route == Route::legacy ? dispatch(name, arguments, depth)
+                                          : dispatch_parity(name, arguments, depth);
+        });
+    }
+
+    template <typename Execute>
+    ToolResult with_activity(const std::string& name, const json& arguments, std::size_t depth,
+                             Execute&& execute) {
         const auto started = std::chrono::steady_clock::now();
+        const auto settings = activity_settings();
+        [[maybe_unused]] const auto activity = notice_.begin(settings.overlay);
         const auto log = [&](bool ok, std::string_view code = {}) {
-            const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
-                std::chrono::steady_clock::now() - started);
-            // Arguments may hold typed or pasted text; record none of them.
-            logger_.record(name, "{}", ok, elapsed.count(), code);
+            if (settings.action_log) {
+                const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+                    std::chrono::steady_clock::now() - started);
+                logger_.record(name, arguments, ok, elapsed, code, depth > 0);
+            }
         };
         try {
-            auto result = parity_.call(name, arguments);
-            if (name == "session_status" || name == "cursor_position") {
-                // Keep the fields 0.3.2 clients read next to the rsautogui ones.
-                const auto legacy = invoke(name, json::object());
-                for (const auto& [key, value] : legacy.items()) {
-                    if (!result.data.contains(key)) result.data[key] = value;
-                }
+            auto result = execute();
+            if (result.is_error) {
+                backend_.release_mouse_buttons();
             }
-            if (name == "session_status") {
-                result.data["run_depth"] = depth;
-                result.data["has_capture_proof"] = proof_ready() || parity_proof_ready();
+            log(!result.is_error, result.is_error ? result.data.value("code", std::string{}) : "");
+            return result;
+        } catch (const Error& error) {
+            if (error.code() == ErrorCode::Stopped) {
+                backend_.stop->trip();
             }
-            const auto code = result.is_error ? result.data.value("code", std::string{}) : std::string{};
-            log(!result.is_error, code);
-            ToolResult converted(std::move(result.data), std::move(result.png_base64));
-            converted.is_error = result.is_error;
-            return converted;
+            backend_.release_mouse_buttons();
+            log(false, autogui::error_code_name(error.code()));
+            throw;
+        } catch (const std::invalid_argument&) {
+            backend_.release_mouse_buttons();
+            log(false, "invalid_argument");
+            throw;
         } catch (...) {
-            log(false, parity::report(std::current_exception()).code);
+            backend_.release_mouse_buttons();
+            log(false, "internal");
             throw;
         }
     }
 
+    ToolResult dispatch_parity(const std::string& name, const json& arguments, std::size_t depth,
+                               const parity::Check& check = {}) {
+        const auto step = [this, depth](const std::string& tool, const json& args,
+                                        const parity::Check& guard) {
+            // A structured batch always uses the parity contract for its steps.
+            settle_proofs(tool, Route::parity);
+            return with_activity(tool, args, depth + 1, [&] {
+                return parity_.call(tool, args, guard);
+            });
+        };
+        auto result = parity_.call(name, arguments, check, step);
+        if (name == "session_status" || name == "cursor_position") {
+            // Keep the fields 0.3.2 clients read next to the rsautogui ones.
+            const auto legacy = invoke(name, json::object());
+            for (const auto& [key, value] : legacy.items()) {
+                if (!result.data.contains(key)) result.data[key] = value;
+            }
+        }
+        if (name == "session_status") {
+            result.data["run_depth"] = depth;
+            result.data["has_capture_proof"] = proof_ready() || parity_proof_ready();
+        }
+        return result;
+    }
+
     ToolResult dispatch(const std::string& name, const json& arguments, std::size_t depth) {
+        if (autogui::McpSession::is_mutating_tool(name, arguments.dump())) {
+            parity::check_stop(*backend_.stop);
+        }
         try {
             validate_arguments(name, arguments);
         } catch (const std::invalid_argument&) {
@@ -354,7 +420,6 @@ class VisualSession::Impl {
     ToolResult pointer(const std::string& name, json arguments) {
         if (!proof_ready() || arguments.at("capture_id") != image_proof_->token) {
             constexpr auto message = "capture_id is invalid, expired, or already used";
-            logger_.record(name, arguments.dump(), false, 0, "invalid_argument", message);
             throw Error(ErrorCode::InvalidArgument, message);
         }
         const auto geometry = image_proof_->geometry;
@@ -382,64 +447,45 @@ class VisualSession::Impl {
         } catch (const std::out_of_range&) {
             session_.invalidate_capture_proof();
             image_proof_.reset();
-            logger_.record(name, "{}", false, 0, "invalid_argument");
             throw Error(ErrorCode::InvalidArgument, "Coordinates are outside the captured image");
         }
         return ToolResult(invoke(name, arguments));
     }
 
     ToolResult run(const json& arguments, std::size_t depth) {
-        const auto started = std::chrono::steady_clock::now();
-        const auto log = [&](bool ok, std::string_view error_code = {}) {
-            const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
-                std::chrono::steady_clock::now() - started);
-            // The SDK logger records run as a redacted byte count. Supply no step text.
-            logger_.record("run", "{}", ok, elapsed.count(), error_code);
-        };
-        try {
-            if (depth >= autogui::kMaxRunNestingDepth) {
-                throw Error(ErrorCode::InvalidArgument, "run batch nesting depth exceeded");
-            }
-            ToolResult batch(json{{"results", json::array()}});
-            std::optional<std::string> last_capture;
-            for (const auto& step : arguments.at("steps")) {
-                auto step_arguments = step;
-                const auto name = step_arguments.at("tool").get<std::string>();
-                step_arguments.erase("tool");
-                if (requires_capture(name) && step_arguments.contains("capture_id")
-                    && step_arguments.at("capture_id") == "$last") {
-                    if (!last_capture) {
-                        throw Error(ErrorCode::InvalidArgument, "$last used before any capture step");
-                    }
-                    step_arguments["capture_id"] = *last_capture;
-                }
-                auto result = dispatch_any(name, step_arguments, depth + 1);
-                if (name == "capture") {
-                    last_capture = result.data.at("capture_id").get<std::string>();
-                }
-                if (result.png_base64) {
-                    batch.png_base64 = std::move(result.png_base64);
-                }
-                batch.data["results"].push_back(std::move(result.data));
-            }
-            log(true);
-            return batch;
-        } catch (const Error& error) {
-            log(false, autogui::error_code_name(error.code()));
-            throw;
-        } catch (const std::invalid_argument&) {
-            log(false, "invalid_argument");
-            throw;
-        } catch (...) {
-            log(false, "internal");
-            throw;
+        if (depth >= autogui::kMaxRunNestingDepth) {
+            throw Error(ErrorCode::InvalidArgument, "run batch nesting depth exceeded");
         }
+        ToolResult batch{json{{"results", json::array()}}};
+        std::optional<std::string> last_capture;
+        for (const auto& step : arguments.at("steps")) {
+            parity::check_stop(*backend_.stop);
+            auto step_arguments = step;
+            const auto name = step_arguments.at("tool").get<std::string>();
+            step_arguments.erase("tool");
+            if (requires_capture(name) && step_arguments.contains("capture_id")
+                && step_arguments.at("capture_id") == "$last") {
+                if (!last_capture) {
+                    throw Error(ErrorCode::InvalidArgument, "$last used before any capture step");
+                }
+                step_arguments["capture_id"] = *last_capture;
+            }
+            auto result = dispatch_any(name, step_arguments, depth + 1);
+            if (name == "capture") {
+                last_capture = result.data.at("capture_id").get<std::string>();
+            }
+            if (result.png_base64) {
+                batch.png_base64 = std::move(result.png_base64);
+            }
+            batch.data["results"].push_back(std::move(result.data));
+        }
+        return batch;
     }
 
     CaptureBackend& backend_;
     autogui::AutoGui gui_;
-    autogui::stop::StopLatch stop_;
-    autogui::ActionLogger logger_;
+    ActionNotice notice_;
+    ActivityLog logger_;
     autogui::McpSession session_;
     std::optional<ImageProof> image_proof_;
     parity::Session parity_;

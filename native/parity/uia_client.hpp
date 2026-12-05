@@ -656,6 +656,8 @@ class ComPtr {
 struct Mutation {
     std::function<void()> failsafe{};
     std::chrono::milliseconds pause{0};
+    // Copied to the COM worker. Must remain valid after the caller returns.
+    Check worker_stop_guard{};
 };
 
 class UiAutomation {

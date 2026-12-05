@@ -258,7 +258,7 @@ void drag_move(autogui::AutoGui& gui, const Display* display, Point from, Point 
                 check();
                 failsafe(gui);
             });
-            move_to_display(gui, *display, point);
+            move_to_display(gui, *display, point, check);
         }
     }
     check();
@@ -279,7 +279,7 @@ void drag_path_display(autogui::AutoGui& gui, const Display& display,
                 check();
                 failsafe(gui);
             });
-            move_to_display(gui, display, points[i]);
+            move_to_display(gui, display, points[i], check);
         }
     }
     check();
@@ -458,16 +458,24 @@ void failsafe(autogui::AutoGui& gui) {
     autogui::failsafe::check(settings, position(gui));
 }
 
-void move_to_display(autogui::AutoGui& gui, const Display& display, Point point) {
-    safety(gui);
+void move_to_display(autogui::AutoGui& gui, const Display& display, Point point,
+                     const Check& check) {
+    const auto poll = [&] {
+        if (check) {
+            check();
+        }
+        safety(gui);
+    };
+    poll();
     display.validate();
     if (!display.contains(point)) {
         throw Error(ErrorCode::InvalidArgument, "point is outside the selected display");
     }
+    poll();
     move_cursor_desktop(point);
     const auto start = std::chrono::steady_clock::now();
     while (position(gui) != point) {
-        safety(gui);
+        poll();
         if (std::chrono::steady_clock::now() - start >= milliseconds{100}) {
             throw Error(ErrorCode::Input,
                         "cursor did not reach selected display point; no click sent");
@@ -475,36 +483,43 @@ void move_to_display(autogui::AutoGui& gui, const Display& display, Point point)
         std::this_thread::sleep_for(milliseconds{2});
     }
     display.validate();
-    safety(gui);
+    poll();
     sleep_pause(gui);
+    poll();
     if (position(gui) != point) {
         throw Error(ErrorCode::Input, "cursor moved during the configured pause; no click sent");
     }
 }
 
 void gui_drag_path(autogui::AutoGui& gui, const std::vector<Point>& points, nanoseconds duration,
-                   MouseButton button) {
+                   MouseButton button, const Check& check) {
     if (points.size() < 2 || points.size() > 256) {
         throw Error(ErrorCode::InvalidArgument, "drag_path needs 2..=256 points");
     }
     const auto durations = path_durations(points, duration);
     const autogui::DpiGuard dpi;
+    const auto poll = [&] {
+        if (check) {
+            check();
+        }
+        gui.check_safety();
+    };
     {
         // The segment durations pace the stroke; the library pause applies
         // once at the end, as AutoGui::drag_path's after_write.
         const PauseOverride no_pause(gui);
-        gui.check_safety();
+        poll();
         gui.move_to(points.front().x, points.front().y);
-        gui.check_safety();
+        poll();
         hold_button(gui, button, [&] {
             for (std::size_t i = 1; i < points.size(); ++i) {
-                gui.check_safety();
+                poll();
                 gui.move_to(points[i].x, points[i].y, to_ms(durations[i - 1]),
                             autogui::tweens::linear);
             }
         });
     }
-    gui.check_safety();
+    poll();
     sleep_pause(gui);
 }
 
@@ -547,7 +562,7 @@ ToolResult call_pointer(Session& session, const std::string& name, const json& a
         proof_verify(proof, session, w, d, a.path.back(), check);
     }
     if (d) {
-        move_to_display(gui, *d, point);
+        move_to_display(gui, *d, point, check);
     } else {
         const autogui::DpiGuard dpi;
         gui.move_to(point.x, point.y);
@@ -566,6 +581,7 @@ ToolResult call_pointer(Session& session, const std::string& name, const json& a
     };
     switch (a.action) {
     case Action::Scroll: {
+        check();
         const autogui::DpiGuard dpi;
         if (a.horizontal) {
             gui.scroll(0, a.scroll_clicks);
@@ -577,6 +593,7 @@ ToolResult call_pointer(Session& session, const std::string& name, const json& a
         break;
     }
     case Action::Click: {
+        check();
         const autogui::DpiGuard dpi;
         gui.click(a.button, a.clicks, milliseconds{50});
         detail["clicked"] = true;
@@ -608,7 +625,7 @@ ToolResult call_pointer(Session& session, const std::string& name, const json& a
         if (!d) {
             // The helper holds the button, releases it on every path and
             // keeps the fail-safe on each segment.
-            gui_drag_path(gui, a.path, a.duration, a.button);
+            gui_drag_path(gui, a.path, a.duration, a.button, check);
         } else {
             hold_button(gui, a.button,
                         [&] { drag_path_display(gui, *d, a.path, a.duration, check); });

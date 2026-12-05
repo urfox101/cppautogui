@@ -1,6 +1,6 @@
 // Port of rsautogui crates/control/src/mcp/screensaver.rs,
 // commands/screensaver.rs and commands/screensaver_windows.rs (commit
-// 3e52013). See screensaver_tools.hpp for the in-process design.
+// 3e52013). See screensaver_tools.hpp for the managed pause design.
 #include "screensaver_tools.hpp"
 
 #include "errors.hpp"
@@ -20,6 +20,7 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <charconv>
 #include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
@@ -295,10 +296,12 @@ struct OwnedHandle {
     explicit OwnedHandle(HANDLE h) : handle(h) {}
     OwnedHandle(const OwnedHandle&) = delete;
     OwnedHandle& operator=(const OwnedHandle&) = delete;
-    ~OwnedHandle() {
+    ~OwnedHandle() { reset(); }
+    void reset() noexcept {
         if (handle != nullptr && handle != INVALID_HANDLE_VALUE) {
             CloseHandle(handle);
         }
+        handle = nullptr;
     }
 };
 
@@ -877,8 +880,11 @@ void stop(Platform& platform, std::string& out) {
     print_desktop(platform, out);
 }
 
-void pause(Platform& platform, std::uint64_t seconds, const std::atomic<bool>& interrupted,
+void pause(Platform& platform, std::uint64_t seconds, const std::function<bool()>& interrupted,
            const std::function<void()>& ready, std::string& out) {
+    if (interrupted()) {
+        return;
+    }
     const bool z = zh();
     const auto context = Context::open(platform);
     const auto lock = platform.lock(context.logon, 0ms);
@@ -891,8 +897,11 @@ void pause(Platform& platform, std::uint64_t seconds, const std::atomic<bool>& i
                     "unfinished screensaver recovery record; run screensaver resume first");
     }
     const auto event = platform.resume_signal(context.logon);
-    // In-process there is no console handler: `interrupted` (the lease) is
+    // `interrupted` (the lease) is
     // the only early stop besides the timer and the resume event.
+    if (interrupted()) {
+        return;
+    }
     const auto display = platform.keep_display_awake();
     const Record record{platform.setting(Setting::Active) != 0};
     context.save(record);
@@ -928,6 +937,9 @@ void pause(Platform& platform, std::uint64_t seconds, const std::atomic<bool>& i
         }
     } guard(context);
 
+    if (interrupted()) {
+        return;
+    }
     if (record.original_enabled) {
         context.set_enabled(false);
     }
@@ -940,7 +952,7 @@ void pause(Platform& platform, std::uint64_t seconds, const std::atomic<bool>& i
     }
     const auto started = platform.now();
     const auto limit = std::chrono::seconds{static_cast<std::int64_t>(seconds)};
-    while (platform.now() - started < limit && !interrupted.load()) {
+    while (platform.now() - started < limit && !interrupted()) {
         if (event->wait(100ms)) {
             break;
         }
@@ -978,7 +990,237 @@ std::string run_action(Platform& platform, const std::string& action) {
     return trim(out);
 }
 
-// ---- PauseLease (mcp/screensaver.rs) ---------------------------------------
+// ---- Managed helper process ------------------------------------------------
+
+namespace {
+
+constexpr DWORD report_capacity = 4096;
+constexpr char ready_byte = '\0';
+
+void create_helper_pipe(OwnedHandle& read, OwnedHandle& write) {
+    SECURITY_ATTRIBUTES attributes{sizeof(SECURITY_ATTRIBUTES), nullptr, TRUE};
+    HANDLE read_end = nullptr;
+    HANDLE write_end = nullptr;
+    if (!CreatePipe(&read_end, &write_end, &attributes, report_capacity)) {
+        throw last_error("CreatePipe(screensaver helper)");
+    }
+    read.handle = read_end;
+    write.handle = write_end;
+}
+
+HANDLE inherited_pipe(std::string_view argument) noexcept {
+    std::uintptr_t value = 0;
+    const auto end = argument.data() + argument.size();
+    const auto [parsed, error] = std::from_chars(argument.data(), end, value);
+    if (error != std::errc{} || parsed != end || value == 0) {
+        return nullptr;
+    }
+    const auto pipe = reinterpret_cast<HANDLE>(value);
+    return GetFileType(pipe) == FILE_TYPE_PIPE ? pipe : nullptr;
+}
+
+bool lease_closed(HANDLE pipe) {
+    if (PeekNamedPipe(pipe, nullptr, 0, nullptr, nullptr, nullptr)) {
+        return false;
+    }
+    const DWORD code = GetLastError();
+    if (code == ERROR_BROKEN_PIPE || code == ERROR_PIPE_NOT_CONNECTED || code == ERROR_NO_DATA) {
+        return true;
+    }
+    throw win_error("PeekNamedPipe(screensaver lease)", code);
+}
+
+bool write_report(HANDLE pipe, std::string_view data) noexcept {
+    DWORD written = 0;
+    return WriteFile(pipe, data.data(), static_cast<DWORD>(data.size()), &written, nullptr) &&
+           written == data.size();
+}
+
+std::wstring executable_path() {
+    std::wstring path(32'768, L'\0');
+    const DWORD length = GetModuleFileNameW(nullptr, path.data(), static_cast<DWORD>(path.size()));
+    if (length == 0) {
+        throw last_error("GetModuleFileNameW(screensaver helper)");
+    }
+    if (length == path.size()) {
+        throw Error(ErrorCode::Io, "executable path is too long for the screensaver helper");
+    }
+    path.resize(length);
+    return path;
+}
+
+} // namespace
+
+int run_pause_helper(std::string_view seconds, std::string_view lease_pipe,
+                     std::string_view report_pipe) noexcept {
+    const auto lease_end = inherited_pipe(lease_pipe);
+    const auto report_end = inherited_pipe(report_pipe);
+    if (!lease_end || !report_end || lease_end == report_end) {
+        return 1;
+    }
+    const OwnedHandle lease(lease_end);
+    const OwnedHandle report(report_end);
+    try {
+        const auto command = parse_command({"pause", std::string(seconds), "--managed"});
+        std::string unused_output;
+        pause(*windows_platform(), command.seconds, [&] { return lease_closed(lease.handle); },
+              [&] {
+                  if (!write_report(report.handle, {&ready_byte, 1})) {
+                      // A parent that disconnected during startup cannot receive a lease.
+                      // Unwind through the same recovery guard.
+                      throw Error(ErrorCode::Io, "screensaver helper readiness could not be delivered");
+                  }
+              },
+              unused_output);
+        return 0;
+    } catch (...) {
+        try {
+            const auto detail = cli_error_text(std::current_exception());
+            (void)write_report(report.handle, std::string_view(detail).substr(0, report_capacity - 1));
+        } catch (...) {
+            // The process exit status and durable journal remain available.
+        }
+        return 1;
+    }
+}
+
+struct PauseLease::Child {
+    OwnedHandle process;
+    OwnedHandle lease_write;
+    OwnedHandle report_read;
+
+    Child() = default;
+    Child(const Child&) = delete;
+    Child& operator=(const Child&) = delete;
+
+    static std::unique_ptr<Child> launch(std::uint64_t seconds) {
+        auto child = std::make_unique<Child>();
+        OwnedHandle lease_read;
+        OwnedHandle report_write;
+        create_helper_pipe(lease_read, child->lease_write);
+        create_helper_pipe(child->report_read, report_write);
+        if (!SetHandleInformation(child->lease_write.handle, HANDLE_FLAG_INHERIT, 0) ||
+            !SetHandleInformation(child->report_read.handle, HANDLE_FLAG_INHERIT, 0)) {
+            throw last_error("SetHandleInformation(screensaver helper)");
+        }
+
+        // Only these pipe ends reach the child. An inherited MCP stream
+        // could prevent the host from seeing EOF when the server dies.
+        std::array<HANDLE, 2> inherited{lease_read.handle, report_write.handle};
+        SIZE_T bytes = 0;
+        InitializeProcThreadAttributeList(nullptr, 1, 0, &bytes);
+        if (bytes == 0) {
+            throw last_error("InitializeProcThreadAttributeList(screensaver helper)");
+        }
+        std::vector<std::uintptr_t> storage((bytes + sizeof(std::uintptr_t) - 1) /
+                                            sizeof(std::uintptr_t));
+        const auto list = reinterpret_cast<PPROC_THREAD_ATTRIBUTE_LIST>(storage.data());
+        if (!InitializeProcThreadAttributeList(list, 1, 0, &bytes)) {
+            throw last_error("InitializeProcThreadAttributeList(screensaver helper)");
+        }
+        const std::unique_ptr<_PROC_THREAD_ATTRIBUTE_LIST,
+                              decltype(&DeleteProcThreadAttributeList)> attributes(
+            list, &DeleteProcThreadAttributeList);
+        if (!UpdateProcThreadAttribute(list, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+                                       inherited.data(), sizeof(inherited), nullptr, nullptr)) {
+            throw last_error("UpdateProcThreadAttribute(screensaver helper)");
+        }
+
+        STARTUPINFOEXW startup{};
+        startup.StartupInfo.cb = sizeof(startup);
+        startup.lpAttributeList = list;
+        PROCESS_INFORMATION handles{};
+        const auto executable = executable_path();
+        auto command = L"\"" + executable + L"\" " + widen(pause_helper_command) + L" " +
+                       std::to_wstring(seconds) + L" " +
+                       std::to_wstring(reinterpret_cast<std::uintptr_t>(lease_read.handle)) + L" " +
+                       std::to_wstring(reinterpret_cast<std::uintptr_t>(report_write.handle));
+        if (!CreateProcessW(executable.c_str(), command.data(), nullptr, nullptr, TRUE,
+                            EXTENDED_STARTUPINFO_PRESENT | CREATE_NO_WINDOW, nullptr, nullptr,
+                            &startup.StartupInfo, &handles)) {
+            throw last_error("CreateProcessW(screensaver helper)");
+        }
+        child->process.handle = handles.hProcess;
+        const OwnedHandle thread(handles.hThread);
+        return child;
+    }
+
+    bool running() const {
+        const DWORD state = WaitForSingleObject(process.handle, 0);
+        if (state == WAIT_FAILED) {
+            throw last_error("WaitForSingleObject(screensaver helper)");
+        }
+        return state == WAIT_TIMEOUT;
+    }
+
+    bool await_ready() const {
+        const auto deadline = std::chrono::steady_clock::now() + 5s;
+        while (std::chrono::steady_clock::now() < deadline) {
+            char first = 0;
+            DWORD peeked = 0;
+            if (!PeekNamedPipe(report_read.handle, &first, 1, &peeked, nullptr, nullptr)) {
+                return false;
+            }
+            if (peeked != 0) {
+                return first == ready_byte && running();
+            }
+            const DWORD state = WaitForSingleObject(process.handle, 25);
+            if (state != WAIT_TIMEOUT) {
+                return false;
+            }
+        }
+        return false;
+    }
+
+    ~Child() noexcept {
+        lease_write.reset(); // the worker owns no copy of the write end
+        if (!process.handle) {
+            return;
+        }
+        const auto wait = WaitForSingleObject(process.handle, 5000);
+        try {
+            if (wait == WAIT_TIMEOUT) {
+                std::cerr << "pause helper is still restoring; recovery journal is preserved\n";
+                return;
+            }
+            DWORD code = 0;
+            if (wait == WAIT_OBJECT_0 && GetExitCodeProcess(process.handle, &code) && code == 0) {
+                return;
+            }
+            std::array<char, report_capacity> buffer{};
+            DWORD available = 0;
+            DWORD read = 0;
+            if (PeekNamedPipe(report_read.handle, nullptr, 0, nullptr, &available, nullptr) &&
+                available > 0 &&
+                ReadFile(report_read.handle, buffer.data(), std::min(available, report_capacity),
+                         &read, nullptr) && read > 0) {
+                std::string_view detail(buffer.data(), read);
+                if (detail.front() == ready_byte) {
+                    detail.remove_prefix(1);
+                }
+                if (!detail.empty()) {
+                    std::cerr << detail << '\n';
+                }
+            }
+            std::cerr << "pause helper failed; run screensaver resume after unlocking Windows\n";
+        } catch (...) {
+            // A diagnostic must never stop lease cleanup.
+        }
+    }
+};
+
+PauseLease::PauseLease(std::unique_ptr<Child> child) : child_(std::move(child)) {}
+
+PauseLease PauseLease::start(std::uint64_t seconds) {
+    PauseLease lease(Child::launch(seconds));
+    if (!lease.child_->await_ready()) {
+        throw Error(ErrorCode::Input,
+                    "pause helper did not start; see stderr and screensaver status");
+    }
+    return lease;
+}
+
+// ---- In-process pause worker for the injected platform ---------------------
 
 struct PauseLease::Shared {
     std::shared_ptr<Platform> platform;
@@ -1000,7 +1242,7 @@ PauseLease PauseLease::start(std::shared_ptr<Platform> platform, std::uint64_t s
         bool ok = false;
         try {
             std::string out; // the helper's stdout is drained, not shown
-            pause(*shared->platform, seconds, shared->interrupted,
+            pause(*shared->platform, seconds, [&shared] { return shared->interrupted.load(); },
                   [&shared] {
                       const std::lock_guard lock(shared->mutex);
                       shared->ready = true;
@@ -1032,11 +1274,13 @@ PauseLease PauseLease::start(std::shared_ptr<Platform> platform, std::uint64_t s
 }
 
 PauseLease::PauseLease(PauseLease&& other) noexcept
-    : shared_(std::move(other.shared_)), worker_(std::move(other.worker_)) {}
+    : child_(std::move(other.child_)), shared_(std::move(other.shared_)),
+      worker_(std::move(other.worker_)) {}
 
 PauseLease& PauseLease::operator=(PauseLease&& other) noexcept {
     if (this != &other) {
         release();
+        child_ = std::move(other.child_);
         shared_ = std::move(other.shared_);
         worker_ = std::move(other.worker_);
     }
@@ -1046,6 +1290,9 @@ PauseLease& PauseLease::operator=(PauseLease&& other) noexcept {
 PauseLease::~PauseLease() { release(); }
 
 bool PauseLease::running() const {
+    if (child_) {
+        return child_->running();
+    }
     if (!shared_ || !worker_.joinable()) {
         return false;
     }
@@ -1054,10 +1301,11 @@ bool PauseLease::running() const {
 }
 
 void PauseLease::release() noexcept {
+    child_.reset();
     if (!shared_ || !worker_.joinable()) {
         return;
     }
-    // Closing the helper's stdin: the pause ends and restores the setting.
+    // The injected platform uses a thread rather than Win32 pipe EOF.
     shared_->interrupted.store(true);
     bool finished = false;
     bool success = false;
@@ -1118,7 +1366,8 @@ ToolResult call_screensaver(Session& session, const std::string& /*name*/, const
         }
         state.pause.reset();
         check();
-        auto lease = screensaver::PauseLease::start(platform, length);
+        auto lease = state.platform ? screensaver::PauseLease::start(platform, length)
+                                    : screensaver::PauseLease::start(length);
         check(); // cancellation during startup drops the lease and restores
         state.pause = std::move(lease);
         return ToolResult{json{

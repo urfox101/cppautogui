@@ -873,8 +873,7 @@ ToolResult call_locate(Session& session, const std::string& name, const json& ar
     const Screenshot needle = scaled_template(path, plan.scale);
     check_template_pixels(needle);
     const autogui::Window window = session.target(a.target);
-    cancel();
-    window.activate();
+    session.activate(window, cancel);
     autogui::AutoGui& gui = session.gui();
     const Display* display_ptr = display ? &*display : nullptr;
 
@@ -914,6 +913,8 @@ ToolResult call_locate(Session& session, const std::string& name, const json& ar
             gui.click();
         } else {
             gui.move_to(point.x, point.y);
+            cancel();
+            ensure_active(window);
             gui.click();
         }
     }

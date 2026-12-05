@@ -62,12 +62,14 @@ void failsafe(autogui::AutoGui& gui);
 
 // AutoGui::move_to_display: validated, read back within 100 ms, then the
 // configured pause; throws Input when the cursor does not settle on `point`.
-void move_to_display(autogui::AutoGui& gui, const Display& display, autogui::Point point);
+void move_to_display(autogui::AutoGui& gui, const Display& display, autogui::Point point,
+                     const Check& check = {});
 
 // AutoGui::drag_path on the primary monitor: move to points[0], hold
 // `button`, move through the rest with per-segment durations, release on
 // every exit path. InvalidArgument unless 2..256 points.
 void gui_drag_path(autogui::AutoGui& gui, const std::vector<autogui::Point>& points,
-                   std::chrono::nanoseconds duration, autogui::MouseButton button);
+                   std::chrono::nanoseconds duration, autogui::MouseButton button,
+                   const Check& check = {});
 
 } // namespace cppautogui::native::parity

@@ -85,7 +85,17 @@ Calls in the 0.3.2 shape take the earlier code path with its earlier results. Th
 
 `session_status` and `cursor_position` return the rsautogui fields together with the 0.3.2 ones. A capture from either path retires a capture from the other.
 
-Differences from rsautogui: the server writes one action-log entry per call without the call's arguments and shows no on-screen notice. `screensaver pause` runs inside the server, so if the server is killed while a pause is active, run `screensaver` with `resume` from a new connection to restore the Windows setting. Scaled PNGs are produced by the Windows Imaging Component, so their pixels can differ slightly from rsautogui's, while their size and coordinate mapping are the same.
+### Windows session settings and recovery
+
+The click-through computer-use notice stays visible during a tool call and for 15 seconds after activity ends. Ctrl+Alt+F12 hides it and stops input for that MCP connection. The notice appears on Windows desktops that support excluding it from screenshots. Tools that bring a target to the foreground share the same Win32 activation code, including a bounded responsiveness check before attaching to the foreground application's input queue. Windows may still refuse focus. An app that hangs during the attached-queue calls can delay the result.
+
+The notice and action log default to on. Edit `%LOCALAPPDATA%\AutoGui\settings.json` with `{"overlay": false, "action_log": false}` to turn both off. Settings changes apply at the next tool call. Set `AUTOGUI_OVERLAY` or `AUTOGUI_ACTION_LOG` to `1` or `0` in the MCP host's environment to override the corresponding file value.
+
+The action log goes to `%LOCALAPPDATA%\AutoGui\logs\actions-YYYY-MM-DD.jsonl`. Each tool call and executed batch step records the accepted argument fields, elapsed time, and outcome. Text arguments become character counts, and application launch arguments become an argument count. Logs are retained for 30 days.
+
+`screensaver pause` starts a hidden helper that restores the setting on timeout, `resume`, or loss of the MCP server process. If both processes are terminated together or Windows refuses restoration, the journal remains available to `screensaver` with `action: "resume"` from a new connection.
+
+Scaled PNGs produced by the Windows Imaging Component can differ slightly from rsautogui's pixels. Size and coordinate mapping are the same.
 
 `python tests/parity_mcp_smoke.py dist/visual-native/cppautogui-control.exe` checks this contract using read-only tools. Add `--pointer` to also move the pointer through a display capture.
 
