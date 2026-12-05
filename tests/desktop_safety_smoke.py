@@ -106,10 +106,11 @@ def run(executable):
                 require(user.GetForegroundWindow() == first["hwnd"], "capture failed to activate its target")
 
                 chord = {"keys": ["ctrl", "alt", "f12"]}
-                for arguments in (chord, target | chord):
+                for arguments, code in ((chord, "permission_denied"),
+                                        (target | chord, "invalid_argument")):
                     result = client.call("hotkey", arguments, expect_error=True)
-                    require(result["structuredContent"]["code"] == "invalid_argument",
-                            "the input tool must reject the reserved chord")
+                    actual = result["structuredContent"]["code"]
+                    require(actual == code, f"reserved chord returned {actual!r}, expected {code!r}")
                 require(user.GetForegroundWindow() == first["hwnd"], "test window lost foreground")
                 emergency_stop(user)
                 for name, arguments in (
