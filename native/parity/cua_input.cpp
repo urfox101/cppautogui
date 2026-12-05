@@ -318,8 +318,9 @@ ToolResult key_down(Session& session, const json& args, const Check& check) {
     auto& ledger = session.held_inputs();
     const auto canonical = ledger.with([&](HeldInputs& held) { return held.check_hold(key); });
     const autogui::Window window = session.target(target);
-    check();
-    window.activate();
+    // The shared activation path gets past the foreground lock, as for
+    // hotkey and type_text; Window::activate alone can be refused.
+    session.activate(window, check);
     check();
     active(window);
     return ToolResult{ledger.with([&](HeldInputs& held) {

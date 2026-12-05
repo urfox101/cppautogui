@@ -229,20 +229,37 @@ def section_recording(executable, pointer):
 def section_held_inputs(executable, pointer):
     if not pointer:
         return
-    with connect(executable) as client:
-        windows = client.ok("windows_list")["structuredContent"]["windows"]
-        require(windows, "--pointer needs a listed window to receive shift")
-        target = windows[0]["target"]
-        try:
-            client.ok("key_down", {"target": target, "key": "shift"})
-            client.ok("key_up", {"key": "shift"})
-            client.ok("key_down", {"target": target, "key": "shift"})
-            client.ok("release_inputs")
-            # Without coordinates this presses at the current pointer position.
-            client.ok("mouse_down", {"button": "middle"})
-            client.ok("mouse_up", {"button": "middle"})
-        finally:
-            client.ok("release_inputs")
+    # Target a window this test owns: the first listed window may belong to
+    # another app that refuses focus. The fixture is desktop_safety_smoke's.
+    import uuid
+    from visual_mcp_smoke import launch, native_api, read_line, stop
+    fixture_script = Path(__file__).resolve().parent / "desktop_safety_smoke.py"
+    label = "cppautogui-cua-fixture-" + uuid.uuid4().hex
+    app, output = launch([sys.executable, str(fixture_script), "--fixture", label, "0"],
+                         stdin=subprocess.DEVNULL)
+    try:
+        hwnd = read_line(output, "cua test window")["hwnd"]
+        user = native_api()
+        from ctypes import wintypes
+        user.GetForegroundWindow.restype = wintypes.HWND
+        with connect(executable) as client:
+            windows = client.ok("windows_list", {"title": label})["structuredContent"]["windows"]
+            require(len(windows) == 1, "--pointer needs the cua test window to be listed")
+            target = windows[0]["target"]
+            try:
+                client.ok("key_down", {"target": target, "key": "shift"})
+                require(user.GetForegroundWindow() == hwnd,
+                        "key_down must bring its target to the foreground")
+                client.ok("key_up", {"key": "shift"})
+                client.ok("key_down", {"target": target, "key": "shift"})
+                client.ok("release_inputs")
+                # Without coordinates this presses at the current pointer position.
+                client.ok("mouse_down", {"button": "middle"})
+                client.ok("mouse_up", {"button": "middle"})
+            finally:
+                client.ok("release_inputs")
+    finally:
+        stop(app)
 
 
 SECTIONS = [
