@@ -225,6 +225,10 @@ const json& Session::definitions() {
 }
 
 ToolResult Session::call(const std::string& name, const json& arguments, const Check& check) {
+    return cua_around_call(*this, name, arguments, [&] { return dispatch(name, arguments, check); });
+}
+
+ToolResult Session::dispatch(const std::string& name, const json& arguments, const Check& check) {
     const DepthGuard depth(depth_);
     // Once the stop chord was seen, input stays refused until restart.
     stop_.arm();

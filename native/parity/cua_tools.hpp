@@ -5,6 +5,7 @@
 
 #include "session.hpp"
 
+#include <functional>
 #include <string>
 #include <string_view>
 
@@ -23,6 +24,12 @@ namespace cppautogui::native::parity {
 // Dispatches one extension tool to its module.
 ToolResult call_cua(Session&, const std::string& name, const json& args, const Check&);
 
+// Session::call hook around every tool call (top-level and `run` steps):
+// `dispatch` runs the tool; the call is appended to an active recording,
+// and once the stop chord is latched every held key and button is released.
+ToolResult cua_around_call(Session&, const std::string& name, const json& arguments,
+                           const std::function<ToolResult()>& dispatch);
+
 // Module entry points (one source file each).
 // cua_input.cpp: key_down, key_up, mouse_down, mouse_up, release_inputs
 ToolResult call_cua_input(Session&, const std::string& name, const json& args, const Check&);
@@ -35,5 +42,9 @@ ToolResult call_cua_clipboard(Session&, const std::string& name, const json& arg
 ToolResult call_cua_observe(Session&, const std::string& name, const json& args, const Check&);
 // cua_recording.cpp: start_recording, stop_recording, recording_status
 ToolResult call_cua_recording(Session&, const std::string& name, const json& args, const Check&);
+// Runs `dispatch` and, while recording, appends the call (ok or failed) to
+// the trajectory. The recording tools themselves are not recorded.
+ToolResult cua_record_call(Session&, const std::string& name, const json& arguments,
+                           const std::function<ToolResult()>& dispatch);
 
 } // namespace cppautogui::native::parity

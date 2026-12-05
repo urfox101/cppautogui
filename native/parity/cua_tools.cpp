@@ -23,9 +23,12 @@ constexpr std::array<std::string_view, 9> after_stop{
 };
 
 // get_window_state takes a new capture, so it replaces the proof itself.
-constexpr std::array<std::string_view, 8> keeps_proof{
+// mouse_down/mouse_up consume the proof like pointer_move (or drop it when
+// they do not move).
+constexpr std::array<std::string_view, 10> keeps_proof{
     "zoom",          "list_apps",       "health_report",    "clipboard_read",
     "recording_status", "start_recording", "stop_recording", "get_window_state",
+    "mouse_down",    "mouse_up",
 };
 
 template <std::size_t N>
@@ -69,6 +72,21 @@ ToolResult call_cua(Session& session, const std::string& name, const json& args,
     if (listed(observe_tools, name)) return call_cua_observe(session, name, args, check);
     if (listed(recording_tools, name)) return call_cua_recording(session, name, args, check);
     throw autogui::Error(autogui::ErrorCode::InvalidArgument, "unknown tool");
+}
+
+ToolResult cua_around_call(Session& session, const std::string& name, const json& arguments,
+                           const std::function<ToolResult()>& dispatch) {
+    // Runs on success and on every error, including the stopped error the
+    // latch raises for input tools after the chord.
+    struct ReleaseWhenStopped {
+        Session& session;
+        ~ReleaseWhenStopped() {
+            if (session.stopped()) {
+                cua_release_held_inputs(session);
+            }
+        }
+    } const release{session};
+    return cua_record_call(session, name, arguments, dispatch);
 }
 
 } // namespace cppautogui::native::parity

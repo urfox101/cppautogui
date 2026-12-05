@@ -1,12 +1,379 @@
+// Held keyboard and mouse input: key_down, key_up, mouse_down, mouse_up and
+// release_inputs. Every held input is recorded per connection and released by
+// key_up/mouse_up, release_inputs, the stop chord (cua_around_call) and the
+// end of the connection (~Session).
+#ifndef _WIN32_WINNT
+#define _WIN32_WINNT 0x0A00
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+
+#include "cua_input.hpp"
+
+#include "capture_tools.hpp"
 #include "cua_tools.hpp"
+#include "errors.hpp"
+#include "keyboard_tools.hpp"
+#include "module_state.hpp"
+#include "pointer_tools.hpp"
+
+#include <autogui/dpi.hpp>
+#include <autogui/error.hpp>
+#include <autogui/gui.hpp>
+#include <autogui/keys.hpp>
+
+#include <algorithm>
+#include <utility>
 
 namespace cppautogui::native::parity {
+namespace cua_input {
+namespace {
 
-// TODO(cua-input): implement. Stub keeps the registry linkable.
-ToolResult call_cua_input(Session&, const std::string&, const json&, const Check&) {
-    throw autogui::Error(autogui::ErrorCode::InvalidArgument, "not implemented");
+using autogui::Error;
+using autogui::ErrorCode;
+using autogui::MouseButton;
+
+std::string canonical_key(std::string_view key) {
+    if (key.empty() || key.size() > kMaxKeyBytes) {
+        throw Error(ErrorCode::InvalidArgument, "key must be 1..32 bytes, e.g. shift, ctrl or a");
+    }
+    auto canonical = autogui::keys::normalize(key);
+    if (!canonical) {
+        throw Error(ErrorCode::InvalidArgument, "unknown key; use a key name accepted by hotkey");
+    }
+    return std::move(*canonical);
 }
 
-void cua_release_held_inputs(Session&) noexcept {}
+} // namespace
+
+std::string HeldInputs::check_hold(std::string_view key) const {
+    auto canonical = canonical_key(key);
+    if (std::find(keys_.begin(), keys_.end(), canonical) != keys_.end()) {
+        throw Error(ErrorCode::InvalidArgument, "key is already held; call key_up first");
+    }
+    if (keys_.size() >= kMaxHeldKeys) {
+        throw Error(ErrorCode::InvalidArgument,
+                    "at most 8 keys can be held; call key_up or release_inputs first");
+    }
+    auto chord = keys_;
+    chord.push_back(canonical);
+    if (keyboard::is_stop_chord(chord)) {
+        throw Error(ErrorCode::InvalidArgument,
+                    "ctrl+alt+f12 is reserved for the emergency stop and is never sent");
+    }
+    return canonical;
+}
+
+std::string HeldInputs::check_release(std::string_view key) const {
+    auto canonical = canonical_key(key);
+    if (std::find(keys_.begin(), keys_.end(), canonical) == keys_.end()) {
+        throw Error(ErrorCode::InvalidArgument,
+                    "key is not held by this connection; only keys pressed by key_down can be "
+                    "released");
+    }
+    return canonical;
+}
+
+void HeldInputs::check_press(MouseButton button) const {
+    if (std::find(buttons_.begin(), buttons_.end(), button) != buttons_.end()) {
+        throw Error(ErrorCode::InvalidArgument, "button is already held; call mouse_up first");
+    }
+}
+
+void HeldInputs::check_unpress(MouseButton button) const {
+    if (std::find(buttons_.begin(), buttons_.end(), button) == buttons_.end()) {
+        throw Error(ErrorCode::InvalidArgument,
+                    "button is not held by this connection; only buttons pressed by mouse_down "
+                    "can be released");
+    }
+}
+
+void HeldInputs::press_key(const std::string& canonical, const InputOps& ops) {
+    try {
+        ops.press_key(canonical);
+    } catch (...) {
+        // The SDK reports the stop chord or fail-safe after sending the key.
+        try {
+            ops.release_key(canonical);
+        } catch (...) {
+            // The original error is the one to report.
+        }
+        throw;
+    }
+    keys_.push_back(canonical);
+}
+
+void HeldInputs::press_button(MouseButton button, const InputOps& ops) {
+    try {
+        ops.press_button(button);
+    } catch (...) {
+        try {
+            ops.release_button(button);
+        } catch (...) {
+            // The original error is the one to report.
+        }
+        throw;
+    }
+    buttons_.push_back(button);
+}
+
+void HeldInputs::release_key(const std::string& canonical, const InputOps& ops) {
+    ops.release_key(canonical);
+    std::erase(keys_, canonical);
+}
+
+void HeldInputs::release_button(MouseButton button, const InputOps& ops) {
+    ops.release_button(button);
+    std::erase(buttons_, button);
+}
+
+HeldInputs::Released HeldInputs::release_all(const InputOps& ops) noexcept {
+    Released released;
+    try {
+        for (const auto button : std::vector<MouseButton>(buttons_)) {
+            try {
+                release_button(button, ops);
+                released.buttons.emplace_back(button_name(button));
+            } catch (...) {
+                // Stays recorded; the next release attempt retries it.
+            }
+        }
+        const std::vector<std::string> keys(keys_.rbegin(), keys_.rend());
+        for (const auto& key : keys) {
+            try {
+                release_key(key, ops);
+                released.keys.push_back(key);
+            } catch (...) {
+                // Stays recorded; the next release attempt retries it.
+            }
+        }
+    } catch (...) {
+        // Allocation failure: whatever is still recorded stays held.
+    }
+    return released;
+}
+
+std::vector<std::string> HeldInputs::button_names() const {
+    std::vector<std::string> names;
+    for (const auto button : buttons_) {
+        names.emplace_back(button_name(button));
+    }
+    return names;
+}
+
+nlohmann::json HeldInputs::held_json() const {
+    return nlohmann::json{{"held_keys", keys_}, {"held_buttons", button_names()}};
+}
+
+} // namespace cua_input
+
+namespace {
+
+using autogui::Error;
+using autogui::ErrorCode;
+using autogui::MouseButton;
+using cua_input::HeldInputs;
+using cua_input::InputOps;
+
+struct InputState {
+    HeldInputs held;
+};
+
+InputState& input_state(Session& session) { return session.modules().get<InputState>("input"); }
+
+// Releases a button with SendInput, bypassing the SDK's stop/fail-safe gate.
+void send_button_up(MouseButton button) {
+    INPUT input{};
+    input.type = INPUT_MOUSE;
+    switch (button) {
+    case MouseButton::Right:
+        input.mi.dwFlags = MOUSEEVENTF_RIGHTUP;
+        break;
+    case MouseButton::Middle:
+        input.mi.dwFlags = MOUSEEVENTF_MIDDLEUP;
+        break;
+    case MouseButton::Left:
+        input.mi.dwFlags = MOUSEEVENTF_LEFTUP;
+        break;
+    }
+    if (SendInput(1, &input, sizeof(INPUT)) != 1) {
+        throw Error(ErrorCode::Input, "could not release the mouse button");
+    }
+}
+
+InputOps session_ops(Session& session) {
+    autogui::AutoGui& gui = session.gui();
+    InputOps ops;
+    ops.press_key = [&gui](const std::string& key) { gui.key_down(key); };
+    // KeyHold releases unconditionally, even after the stop chord.
+    ops.release_key = [&gui](const std::string& key) {
+        const autogui::KeyHold release(gui, std::vector<std::string>{key});
+    };
+    ops.press_button = [&gui](MouseButton button) {
+        const autogui::DpiGuard dpi;
+        gui.mouse_down(button);
+    };
+    ops.release_button = [&gui](MouseButton button) {
+        try {
+            const autogui::DpiGuard dpi;
+            gui.mouse_up(button);
+        } catch (const Error& e) {
+            // The SDK sends the release before it reports the stop chord.
+            if (e.code() != ErrorCode::Stopped) {
+                send_button_up(button);
+            }
+        }
+    };
+    return ops;
+}
+
+// mouse_down / mouse_up arguments: a button and an optional pointer_move.
+struct ButtonCall {
+    MouseButton button{MouseButton::Left};
+    std::optional<json> move{}; // pointer_move arguments when moving first
+};
+
+ButtonCall button_call(const json& args) {
+    const Args a(args, {"button", "capture_id", "display", "target", "x", "y"},
+                 "struct MouseButtonInput");
+    ButtonCall call;
+    call.button = parse_button(a.opt_string("button"));
+    const auto capture_id = a.opt_string("capture_id");
+    const auto target = a.opt_string("target");
+    const auto display = a.opt_string("display");
+    const auto x = a.opt_i32("x");
+    const auto y = a.opt_i32("y");
+    const bool any = capture_id || target || display || x || y;
+    if (!any) {
+        return call;
+    }
+    if (!capture_id || !x || !y || target.has_value() == display.has_value()) {
+        throw Error(ErrorCode::InvalidArgument,
+                    "to move first give capture_id, x, y and exactly one of target or display; "
+                    "otherwise give none of them");
+    }
+    json move{{"capture_id", *capture_id}, {"x", *x}, {"y", *y}};
+    if (target) {
+        move["target"] = *target;
+    } else {
+        move["display"] = *display;
+    }
+    call.move = std::move(move);
+    return call;
+}
+
+// Moves like pointer_move (consuming the proof) or, without coordinates,
+// drops the proof: a button press changes what the capture showed.
+json move_first(Session& session, const ButtonCall& call, const Check& check) {
+    if (!call.move) {
+        session.capture.reset();
+        return json::object();
+    }
+    const auto moved = call_pointer(session, "pointer_move", *call.move, check);
+    return json{{"x", moved.data.at("x")}, {"y", moved.data.at("y")}};
+}
+
+json with_held(json detail, const HeldInputs& held) {
+    detail["held_keys"] = held.keys();
+    detail["held_buttons"] = held.button_names();
+    return detail;
+}
+
+ToolResult key_down(Session& session, const json& args, const Check& check) {
+    const Args a(args, {"key", "target"}, "struct KeyDown");
+    const auto key = a.string("key");
+    const auto target = a.string("target");
+    auto& held = input_state(session).held;
+    const auto canonical = held.check_hold(key);
+    const autogui::Window window = session.target(target);
+    check();
+    window.activate();
+    check();
+    active(window);
+    held.press_key(canonical, session_ops(session));
+    return ToolResult{with_held(json{{"key", canonical},
+                                     {"pressed", true},
+                                     {"note", "key held; release it with key_up or release_inputs"}},
+                                held)};
+}
+
+ToolResult key_up(Session& session, const json& args) {
+    const Args a(args, {"key"}, "struct KeyUp");
+    const auto key = a.string("key");
+    auto& held = input_state(session).held;
+    const auto canonical = held.check_release(key);
+    held.release_key(canonical, session_ops(session));
+    return ToolResult{with_held(json{{"key", canonical}, {"released", true}}, held)};
+}
+
+ToolResult mouse_button(Session& session, bool down, const json& args, const Check& check) {
+    const auto call = button_call(args);
+    auto& held = input_state(session).held;
+    if (down) {
+        held.check_press(call.button);
+    } else {
+        held.check_unpress(call.button);
+    }
+    json detail = move_first(session, call, check);
+    detail["button"] = button_name(call.button);
+    if (down) {
+        check();
+        held.press_button(call.button, session_ops(session));
+        detail["pressed"] = true;
+        detail["note"] = "button held; release it with mouse_up or release_inputs";
+    } else {
+        held.release_button(call.button, session_ops(session));
+        detail["released"] = true;
+    }
+    return ToolResult{with_held(std::move(detail), held)};
+}
+
+ToolResult release_inputs(Session& session, const json& args) {
+    const Args a(args, {}, "struct Empty");
+    auto& held = input_state(session).held;
+    const auto released = held.release_all(session_ops(session));
+    if (!held.empty()) {
+        throw Error(ErrorCode::Input,
+                    "some held inputs could not be released; call release_inputs again");
+    }
+    return ToolResult{with_held(
+        json{{"released_keys", released.keys}, {"released_buttons", released.buttons}}, held)};
+}
+
+} // namespace
+
+ToolResult call_cua_input(Session& session, const std::string& name, const json& args,
+                          const Check& check_in) {
+    const Check check = check_in ? check_in : Check([] {});
+    if (name == "key_down") {
+        return key_down(session, args, check);
+    }
+    if (name == "key_up") {
+        return key_up(session, args);
+    }
+    if (name == "mouse_down" || name == "mouse_up") {
+        return mouse_button(session, name == "mouse_down", args, check);
+    }
+    if (name == "release_inputs") {
+        return release_inputs(session, args);
+    }
+    throw Error(ErrorCode::InvalidArgument, "unknown tool");
+}
+
+void cua_release_held_inputs(Session& session) noexcept {
+    try {
+        if (!session.modules().has("input")) {
+            return;
+        }
+        auto& held = input_state(session).held;
+        if (!held.empty()) {
+            (void)held.release_all(session_ops(session));
+        }
+    } catch (...) {
+        // Called from ~Session and the stop path; nothing can be reported.
+    }
+}
 
 } // namespace cppautogui::native::parity
