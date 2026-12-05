@@ -3,16 +3,10 @@
 // screensaver.rs, commands/screensaver.rs and commands/screensaver_windows.rs
 // (commit 3e52013).
 //
-// rsautogui runs `<exe> screensaver status|resume|stop` as a child process
-// and holds `screensaver pause N --managed` as a helper process whose stdin
-// pipe is the lease. cppautogui has no such CLI, so the same algorithms run
-// in-process: status/resume/stop on the calling thread (their stdout becomes
-// status_text, a failure becomes Input("Error: ...\n<hint>") like the
-// child's stderr), and the pause on a worker thread owned by a PauseLease
-// whose destruction plays the role of the closed stdin. The named mutex,
-// resume event and recovery journal are the ones rsautogui uses, so a pause
-// started here and `screensaver resume` from rsautogui (or the reverse)
-// interoperate.
+// status/resume/stop run on the calling thread. A real pause runs in a
+// hidden helper process so loss of the MCP process closes the lease pipe
+// and the helper can still restore the setting. The named mutex, resume
+// event and recovery journal are shared with rsautogui.
 //
 // Every Win32 call goes through screensaver::Platform so the algorithms are
 // testable without touching the user's settings.
@@ -30,6 +24,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <vector>
 
@@ -152,14 +147,20 @@ class Platform {
 // The real Win32 platform (shared, stateless).
 [[nodiscard]] std::shared_ptr<Platform> windows_platform();
 
+// Internal child process entry point. Arguments identify the duration and
+// the two pipe ends inherited from the MCP server.
+inline constexpr std::string_view pause_helper_command = "--screensaver-pause-helper";
+int run_pause_helper(std::string_view seconds, std::string_view lease_pipe,
+                     std::string_view report_pipe) noexcept;
+
 // The CLI commands. Each appends what the CLI prints on stdout to `out`.
 void status(Platform& platform, std::string& out);
 void resume(Platform& platform, std::string& out);
 void stop(Platform& platform, std::string& out);
 // `screensaver pause N --managed`: runs until the timer, a resume signal or
 // `interrupted`; `ready` runs once the setting change is in effect
-// (AUTOGUI_PAUSE_READY). Restores on every exit path.
-void pause(Platform& platform, std::uint64_t seconds, const std::atomic<bool>& interrupted,
+// (AUTOGUI_PAUSE_READY). Restores on every exit path after an owned change.
+void pause(Platform& platform, std::uint64_t seconds, const std::function<bool()>& interrupted,
            const std::function<void()>& ready, std::string& out);
 // Runs status/resume/stop as `<exe> screensaver <action>` would: returns
 // its trimmed stdout, or throws Input with its trimmed stderr.
@@ -169,8 +170,9 @@ void pause(Platform& platform, std::uint64_t seconds, const std::atomic<bool>& i
 // restores the user's setting, waiting up to 5 seconds.
 class PauseLease {
   public:
-    // Input "pause helper did not start; see stderr and screensaver status"
-    // unless the pause is in effect within 5 seconds.
+    // Starts a hidden child process and waits up to 5 seconds for readiness.
+    [[nodiscard]] static PauseLease start(std::uint64_t seconds);
+    // Unit tests inject a platform and exercise the same pause in a worker.
     [[nodiscard]] static PauseLease start(std::shared_ptr<Platform> platform,
                                           std::uint64_t seconds);
 
@@ -180,14 +182,17 @@ class PauseLease {
     PauseLease& operator=(const PauseLease&) = delete;
     ~PauseLease();
 
-    // True while the pause worker has not finished (Child::try_wait None).
+    // True while the helper is still running.
     [[nodiscard]] bool running() const;
 
   private:
+    struct Child;
     struct Shared;
+    explicit PauseLease(std::unique_ptr<Child> child);
     PauseLease(std::shared_ptr<Shared> shared, std::thread worker);
     void release() noexcept;
 
+    std::unique_ptr<Child> child_;
     std::shared_ptr<Shared> shared_;
     std::thread worker_;
 };

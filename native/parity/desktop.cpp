@@ -1,4 +1,5 @@
 #include "desktop.hpp"
+#include "../action_notice.hpp"
 
 #include "window_info.hpp"
 
@@ -226,12 +227,24 @@ void check_failsafe(const autogui::WindowSettings& settings) {
     }
 }
 
+struct WindowSafety {
+    const autogui::WindowSettings& settings;
+    const std::function<void()>& check;
+
+    void poll() const {
+        if (check) {
+            check();
+        }
+        check_failsafe(settings);
+    }
+};
+
 template <class Done>
-void wait_state(const autogui::Window& window, const autogui::WindowSettings& settings,
+void wait_state(const autogui::Window& window, const WindowSafety& safety,
                 const std::string& operation, Done&& done) {
     const auto start = std::chrono::steady_clock::now();
     for (;;) {
-        check_failsafe(settings);
+        safety.poll();
         if (done(ensure_window(window))) {
             return;
         }
@@ -253,8 +266,9 @@ void request_show(const autogui::Window& window, int state) {
     }
 }
 
-void plat_restore(const autogui::Window& window, const autogui::WindowSettings& s) {
+void plat_restore(const autogui::Window& window, const WindowSafety& s) {
     const bool was_minimized = minimized(window);
+    s.poll();
     request_show(window, SW_RESTORE);
     wait_state(window, s, "restore", [&](HWND hwnd) {
         const bool iconic = IsIconic(hwnd) != FALSE;
@@ -264,12 +278,13 @@ void plat_restore(const autogui::Window& window, const autogui::WindowSettings& 
     });
 }
 
-void plat_show(const autogui::Window& window, const autogui::WindowSettings& s) {
+void plat_show(const autogui::Window& window, const WindowSafety& s) {
+    s.poll();
     request_show(window, SW_SHOW);
     wait_state(window, s, "show", [](HWND hwnd) { return IsWindowVisible(hwnd) != FALSE; });
 }
 
-void ensure_restored(const autogui::Window& window, const autogui::WindowSettings& s) {
+void ensure_restored(const autogui::Window& window, const WindowSafety& s) {
     if (minimized(window)) {
         plat_restore(window, s);
     }
@@ -282,7 +297,8 @@ void ensure_restored(const autogui::Window& window, const autogui::WindowSetting
 // foreground lock, retries while attached to the foreground thread's input
 // queue. Returns false when still refused (for example an elevated
 // foreground window); the caller confirms the foreground really changed.
-bool set_foreground(HWND hwnd) {
+bool set_foreground(HWND hwnd, const WindowSafety& safety) {
+    safety.poll();
     if (SetForegroundWindow(hwnd) != FALSE) {
         return true;
     }
@@ -295,17 +311,40 @@ bool set_foreground(HWND hwnd) {
     if (owner == 0 || owner == current) {
         return false;
     }
+    // Attached queues can wait on another app's window procedure. Do not
+    // join a queue whose foreground or target is already unresponsive.
+    const auto responds = [](HWND window) {
+        constexpr UINT timeout_ms = 200;
+        return SendMessageTimeoutW(window, WM_NULL, 0, 0,
+                                   SMTO_BLOCK | SMTO_ABORTIFHUNG | SMTO_ERRORONEXIT,
+                                   timeout_ms, nullptr) != 0;
+    };
+    if (!responds(foreground) || !responds(hwnd) || GetForegroundWindow() != foreground) {
+        return GetForegroundWindow() == hwnd;
+    }
+    safety.poll();
+    // Stdio MCP threads may not have a Windows message queue yet.
+    MSG message{};
+    PeekMessageW(&message, nullptr, 0, 0, PM_NOREMOVE);
     if (AttachThreadInput(current, owner, TRUE) == FALSE) {
         return false;
     }
+    struct DetachInput {
+        DWORD current;
+        DWORD owner;
+        ~DetachInput() { AttachThreadInput(current, owner, FALSE); }
+    } detach{current, owner};
+    safety.poll();
     // While attached, SetForegroundWindow is normally still refused, but
     // BringWindowToTop activates the window as the foreground thread would.
-    const bool granted = SetForegroundWindow(hwnd) != FALSE || BringWindowToTop(hwnd) != FALSE;
-    AttachThreadInput(current, owner, FALSE);
-    return granted;
+    if (SetForegroundWindow(hwnd) != FALSE) {
+        return true;
+    }
+    safety.poll();
+    return BringWindowToTop(hwnd) != FALSE;
 }
 
-void plat_activate(const autogui::Window& window, const autogui::WindowSettings& s) {
+void plat_activate(const autogui::Window& window, const WindowSafety& s) {
     const HWND hwnd = ensure_window(window);
     if (minimized(window)) {
         plat_restore(window, s);
@@ -316,7 +355,7 @@ void plat_activate(const autogui::Window& window, const autogui::WindowSettings&
     if (GetForegroundWindow() == hwnd) {
         return;
     }
-    if (!set_foreground(hwnd)) {
+    if (!set_foreground(hwnd, s)) {
         throw Error(ErrorCode::PermissionDenied, "SetForegroundWindow");
     }
     // Cross-thread activation can be asynchronous.
@@ -331,17 +370,17 @@ void plat_activate(const autogui::Window& window, const autogui::WindowSettings&
     }
 }
 
-void plat_maximize(const autogui::Window& window, const autogui::WindowSettings& s) {
+void plat_maximize(const autogui::Window& window, const WindowSafety& s) {
     request_show(window, SW_MAXIMIZE);
     wait_state(window, s, "maximize", [](HWND h) { return IsZoomed(h) != FALSE; });
 }
 
-void plat_minimize(const autogui::Window& window, const autogui::WindowSettings& s) {
+void plat_minimize(const autogui::Window& window, const WindowSafety& s) {
     request_show(window, SW_MINIMIZE);
     wait_state(window, s, "minimize", [](HWND h) { return IsIconic(h) != FALSE; });
 }
 
-void plat_hide(const autogui::Window& window, const autogui::WindowSettings& s) {
+void plat_hide(const autogui::Window& window, const WindowSafety& s) {
     request_show(window, SW_HIDE);
     wait_state(window, s, "hide", [](HWND h) { return IsWindowVisible(h) == FALSE; });
 }
@@ -354,11 +393,12 @@ void plat_close(const autogui::Window& window) {
     }
 }
 
-void plat_move(const autogui::Window& window, const autogui::WindowSettings& s,
+void plat_move(const autogui::Window& window, const WindowSafety& s,
                std::int32_t left, std::int32_t top) {
     const autogui::DpiGuard dpi;
     ensure_restored(window, s);
     const autogui::Rect current = window.box_rect();
+    s.poll();
     const HWND hwnd = ensure_window(window);
     if (SetWindowPos(hwnd, HWND_TOP, left, top, current.width, current.height,
                      SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS) == FALSE) {
@@ -370,7 +410,7 @@ void plat_move(const autogui::Window& window, const autogui::WindowSettings& s,
     });
 }
 
-void plat_resize(const autogui::Window& window, const autogui::WindowSettings& s,
+void plat_resize(const autogui::Window& window, const WindowSafety& s,
                  std::int32_t width, std::int32_t height) {
     if (width <= 0 || height <= 0) {
         throw Error(ErrorCode::InvalidArgument, "window width and height must be positive");
@@ -378,6 +418,7 @@ void plat_resize(const autogui::Window& window, const autogui::WindowSettings& s
     const autogui::DpiGuard dpi;
     ensure_restored(window, s);
     const autogui::Rect current = window.box_rect();
+    s.poll();
     const HWND hwnd = ensure_window(window);
     if (SetWindowPos(hwnd, HWND_TOP, current.left, current.top, width, height,
                      SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS) == FALSE) {
@@ -391,12 +432,13 @@ void plat_resize(const autogui::Window& window, const autogui::WindowSettings& s
 
 // Public Window wrappers: safety check, platform op, safety check + pause.
 template <class Op>
-void mutate(const autogui::WindowSettings& s, Op&& op) {
-    check_failsafe(s);
+void mutate(const WindowSafety& s, Op&& op) {
+    s.poll();
     op();
-    check_failsafe(s);
-    if (s.pause.count() != 0) {
-        std::this_thread::sleep_for(s.pause);
+    s.poll();
+    if (s.settings.pause.count() != 0) {
+        std::this_thread::sleep_for(s.settings.pause);
+        s.poll();
     }
 }
 
@@ -482,6 +524,9 @@ std::vector<autogui::Window> list(const autogui::WindowSettings& settings, const
     }
     std::vector<autogui::Window> out;
     for (const autogui::Window& window : base) {
+        if (is_action_notice_window(static_cast<std::uintptr_t>(window.hwnd()))) {
+            continue;
+        }
         std::string title;
         try {
             title = window.title();
@@ -567,9 +612,11 @@ bool launch_allowed() {
     return value != nullptr && std::string_view(value) == "1";
 }
 
-std::uint32_t launch(const Launch& l) { return launch_with(l, launch_allowed()); }
+std::uint32_t launch(const Launch& l, const std::function<void()>& check) {
+    return launch_with(l, launch_allowed(), check);
+}
 
-std::uint32_t launch_with(const Launch& l, bool allowed) {
+std::uint32_t launch_with(const Launch& l, bool allowed, const std::function<void()>& check) {
     if (!allowed) {
         throw Error(ErrorCode::PermissionDenied, "app_launch disabled; set AUTOGUI_ALLOW_LAUNCH=1");
     }
@@ -605,6 +652,9 @@ std::uint32_t launch_with(const Launch& l, bool allowed) {
     startup.hStdOutput = out.get();
     startup.hStdError = err.get();
     PROCESS_INFORMATION info{};
+    if (check) {
+        check();
+    }
     if (CreateProcessW(program.c_str(), command.data(), nullptr, nullptr, TRUE,
                        CREATE_UNICODE_ENVIRONMENT, nullptr, cwd.empty() ? nullptr : cwd.c_str(),
                        &startup, &info) == FALSE) {
@@ -616,9 +666,11 @@ std::uint32_t launch_with(const Launch& l, bool allowed) {
     return static_cast<std::uint32_t>(info.dwProcessId);
 }
 
-void apply_action(const autogui::Window& window, const autogui::WindowSettings& s,
+void apply_action(const autogui::Window& window, const autogui::WindowSettings& settings,
                   std::string_view action,
-                  std::optional<std::pair<std::int32_t, std::int32_t>> pair) {
+                  std::optional<std::pair<std::int32_t, std::int32_t>> pair,
+                  const std::function<void()>& check) {
+    const WindowSafety s{settings, check};
     if (action != "move" && action != "resize" && pair) {
         throw Error(ErrorCode::InvalidArgument, "only move/resize accept coordinates");
     }
@@ -652,14 +704,15 @@ void apply_action(const autogui::Window& window, const autogui::WindowSettings& 
     }
 }
 
-void move_window_into(const autogui::Window& window, const autogui::WindowSettings& s,
+void move_window_into(const autogui::Window& window, const autogui::WindowSettings& settings,
                       const autogui::Rect& bounds, const std::function<void()>& validate_display,
                       const std::function<void()>& check) {
+    const WindowSafety s{settings, check};
     validate_display();
     if (bounds.width < 64 || bounds.height < 64) {
         throw Error(ErrorCode::InvalidArgument, "display is too small for a window");
     }
-    check();
+    s.poll();
     if (window.is_minimized()) {
         mutate(s, [&] { plat_restore(window, s); });
     }
@@ -676,11 +729,11 @@ void move_window_into(const autogui::Window& window, const autogui::WindowSettin
         top > std::numeric_limits<std::int32_t>::max()) {
         throw Error(ErrorCode::InvalidArgument, "display coordinate overflow");
     }
-    check();
+    s.poll();
     validate_display();
     if (old.width != width || old.height != height) {
         mutate(s, [&] { plat_resize(window, s, width, height); });
-        check();
+        s.poll();
         validate_display();
     }
     mutate(s, [&] {

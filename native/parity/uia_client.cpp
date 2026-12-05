@@ -1011,7 +1011,10 @@ void perform(IUIAutomationElement& element, UiAction action) {
     }
 }
 
-void begin_action(autogui::CancelToken& token) {
+void begin_action(autogui::CancelToken& token, const Check& stop_guard) {
+    if (stop_guard) {
+        stop_guard();
+    }
     if (!token.try_begin_act()) {
         throw uia_error("request was cancelled before the action");
     }
@@ -1085,11 +1088,12 @@ UiNode UiAutomation::act_within(const autogui::Window& window, const UiSelector&
     const std::intptr_t hwnd = window.hwnd();
     const std::size_t limit = resolve_limit(selector);
     UiNode node = engine_->worker.run<UiNode>(
-        timeout, check, [hwnd, limit, selector, action](Com& com, autogui::CancelToken& token) {
+        timeout, check, [hwnd, limit, selector, action, guard = mutation.worker_stop_guard](
+                            Com& com, autogui::CancelToken& token) {
             const Walked walked = walk_for(com, hwnd, limit, selector, token);
             const Walked::Pick picked = walked.pick(selector);
             require_pattern(picked.node, action);
-            begin_action(token);
+            begin_action(token, guard);
             perform(picked.element, action);
             return picked.node;
         });
@@ -1108,15 +1112,15 @@ std::string UiAutomation::set_value_within(const autogui::Window& window,
     const std::size_t limit = resolve_limit(selector);
     std::string value = engine_->worker.run<std::string>(
         timeout, check,
-        [hwnd, limit, selector, owned = std::string{text}](Com& com,
-                                                           autogui::CancelToken& token) {
+        [hwnd, limit, selector, owned = std::string{text}, guard = mutation.worker_stop_guard](
+            Com& com, autogui::CancelToken& token) {
             const Walked walked = walk_for(com, hwnd, limit, selector, token);
             const Walked::Pick picked = walked.pick(selector);
             require_value(picked.node);
             auto pattern = pattern_of<com::IUIAutomationValuePattern>(
                 picked.element, UIA_ValuePatternId, com::kIidValuePattern, "ValuePattern");
             const Bstr wide{owned};
-            begin_action(token);
+            begin_action(token, guard);
             act_on(pattern->SetValue(wide.get()), "ValuePattern.SetValue");
             if (picked.password) {
                 return std::string{};

@@ -57,6 +57,7 @@ struct PasteSteps {
     std::function<void()> send_paste_chord;    // Ctrl+V
     std::function<void()> settle;              // wait kPasteSettle
     std::function<void()> after_write;         // fail-safe check, errors ignored
+    std::function<void()> before_clipboard;    // recheck after reading the prior value
 };
 
 // AutoGui::paste: puts `text` on the clipboard, sends the chord, then puts

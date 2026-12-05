@@ -1289,6 +1289,17 @@ void test_paste_through_clipboard() {
         CHECK(clip.reads == 0 && clip.writes.empty());
     }
     {
+        // A delayed clipboard read can complete after emergency stop.
+        FakeClipboard clip;
+        clip.text = "old";
+        FakeSteps steps;
+        auto guarded = steps.steps();
+        guarded.before_clipboard = [] { throw Error(ErrorCode::Stopped, "stopped"); };
+        CHECK_THROWS_CODE(paste_through_clipboard("new", true, clip.ops(), guarded),
+                          ErrorCode::Stopped);
+        CHECK(clip.reads == 1 && clip.writes.empty());
+    }
+    {
         // A chord error is rethrown only after the restore ran.
         FakeClipboard clip;
         clip.text = "old";
