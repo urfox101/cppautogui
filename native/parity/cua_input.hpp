@@ -7,10 +7,14 @@
 
 #include <nlohmann/json.hpp>
 
+#include <array>
 #include <cstddef>
 #include <functional>
+#include <mutex>
+#include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace cppautogui::native::parity::cua_input {
@@ -67,6 +71,39 @@ class HeldInputs {
   private:
     std::vector<std::string> keys_;
     std::vector<autogui::MouseButton> buttons_;
+};
+
+// The holds of one connection behind their own mutex, shared by the stdio
+// thread and the stop watcher (VisualSession). It is owned by the Session
+// but never stored in Session::modules(), which is not thread-safe.
+// Lock order: ledger mutex, then the input backend's mutex; the backend never
+// takes the ledger mutex.
+class HeldInputLedger {
+  public:
+    // Runs fn(HeldInputs&) under the ledger mutex. Every check, press and
+    // release of a hold goes through here.
+    template <class F> decltype(auto) with(F&& fn) {
+        const std::lock_guard<std::mutex> lock(mutex_);
+        return std::forward<F>(fn)(held_);
+    }
+
+    // Release operations for releases outside a tool call: the stop watcher,
+    // the stop backstop and the end of the connection. They must not touch
+    // state the stdio thread uses unsynchronized (e.g. AutoGui settings).
+    void set_release_ops(InputOps ops);
+
+    // Releases every hold with the release operations set above, or
+    // `fallback` when none are set. Failed releases stay recorded. Never
+    // throws; a second call with nothing held does nothing.
+    HeldInputs::Released release_all(const InputOps& fallback) noexcept;
+
+    // Held buttons indexed by autogui::MouseButton.
+    [[nodiscard]] std::array<bool, 3> button_mask() noexcept;
+
+  private:
+    std::mutex mutex_;
+    HeldInputs held_;
+    std::optional<InputOps> release_ops_;
 };
 
 } // namespace cppautogui::native::parity::cua_input

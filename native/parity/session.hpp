@@ -27,6 +27,10 @@
 
 namespace cppautogui::native::parity {
 
+namespace cua_input {
+class HeldInputLedger;
+} // namespace cua_input
+
 using json = nlohmann::json;
 
 // Called at cancellation points. Throws autogui::Error (Stopped, Cancelled).
@@ -129,6 +133,11 @@ class Session {
     ToolResult call(const std::string& name, const json& arguments, const Check& check = {},
                     const StepDispatch& dispatch_step = {});
 
+    // Keys and buttons held by key_down/mouse_down. Thread-safe; it lives
+    // outside modules() so the stop watcher can release without the stdio
+    // thread's state.
+    [[nodiscard]] cua_input::HeldInputLedger& held_inputs() const noexcept { return *held_inputs_; }
+
     // Opaque per-module state (for example the UI Automation client).
     struct ModuleState;
     [[nodiscard]] ModuleState& modules() noexcept { return *modules_; }
@@ -150,6 +159,7 @@ class Session {
     std::size_t depth_{0};
     std::size_t outer_depth_{0};
     std::unique_ptr<ModuleState> modules_;
+    std::shared_ptr<cua_input::HeldInputLedger> held_inputs_;
 };
 
 // One entry point per module, mirroring rsautogui mcp/<module>.rs `call`.
