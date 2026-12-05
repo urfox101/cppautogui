@@ -16,6 +16,7 @@ import subprocess
 import tempfile
 import time
 from unittest.mock import patch
+import winreg
 
 from parity_mcp_smoke import Client, require
 
@@ -23,6 +24,10 @@ from parity_mcp_smoke import Client, require
 HELPER = "--screensaver-pause-helper"
 SPI_GETSCREENSAVEACTIVE = 0x0010
 SPI_SETSCREENSAVEACTIVE = 0x0011
+SPI_GETSCREENSAVETIMEOUT = 0x000E
+SPI_SETSCREENSAVETIMEOUT = 0x000F
+SPIF_UPDATEINIFILE = 0x0001
+SPIF_SENDCHANGE = 0x0002
 
 system_parameters = ctypes.WinDLL("user32", use_last_error=True).SystemParametersInfoW
 system_parameters.argtypes = [
@@ -45,10 +50,78 @@ def active():
     return bool(value.value)
 
 
-def set_active(value):
-    if not system_parameters(SPI_SETSCREENSAVEACTIVE, value, None, 0):
+def set_active(value, flags=0):
+    if not system_parameters(SPI_SETSCREENSAVEACTIVE, value, None, flags):
         raise ctypes.WinError(ctypes.get_last_error())
-    require(active() == value, "Windows rejected the runner's screensaver state change")
+
+
+def saver_timeout():
+    value = wintypes.UINT()
+    if not system_parameters(SPI_GETSCREENSAVETIMEOUT, 0, ctypes.byref(value), 0):
+        raise ctypes.WinError(ctypes.get_last_error())
+    return value.value
+
+
+def set_saver_timeout(seconds, flags=0):
+    if not system_parameters(SPI_SETSCREENSAVETIMEOUT, seconds, None, flags):
+        raise ctypes.WinError(ctypes.get_last_error())
+
+
+def profile_value(profile, name):
+    try:
+        return winreg.QueryValueEx(profile, name)
+    except FileNotFoundError:
+        return None
+
+
+@contextmanager
+def enabled_saver_fixture():
+    """Select a stock saver on a fresh Windows runner, then restore its profile."""
+    original_active = active()
+    original_timeout = saver_timeout()
+    persist = SPIF_UPDATEINIFILE | SPIF_SENDCHANGE
+    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Control Panel\Desktop", 0,
+                        winreg.KEY_QUERY_VALUE | winreg.KEY_SET_VALUE) as profile:
+        saved = {name: profile_value(profile, name)
+                 for name in ("SCRNSAVE.EXE", "ScreenSaveTimeOut", "ScreenSaveActive")}
+        try:
+            # Windows requires a valid .scr selection and a nonzero timeout.
+            # Set a one-hour minimum so no saver starts during validation.
+            if original_timeout < 3600:
+                set_saver_timeout(3600, persist)
+                require(saver_timeout() >= 3600, "runner rejected the fixture's screensaver timeout")
+            if not original_active:
+                current = saved["SCRNSAVE.EXE"]
+                selection = (Path(os.path.expandvars(current[0])) if current
+                             and isinstance(current[0], str) else None)
+                if selection is None or not selection.is_file():
+                    system_dir = Path(os.environ["SystemRoot"]) / "System32"
+                    stock = ("scrnsave.scr", "ssText3d.scr", "Mystify.scr", "Ribbons.scr")
+                    selection = next((system_dir / name for name in stock
+                                      if (system_dir / name).is_file()), None)
+                    require(selection is not None, "runner is missing a built-in screensaver")
+                    winreg.SetValueEx(profile, "SCRNSAVE.EXE", 0, winreg.REG_SZ, str(selection))
+                print(f"runner screensaver fixture: {selection.name}, {saver_timeout()} s",
+                      flush=True)
+                set_active(True, persist)
+                eventually(active, "runner still reports disabled with a valid saver and timeout")
+            yield
+        finally:
+            try:
+                if active() != original_active:
+                    set_active(original_active)
+                    eventually(lambda: active() == original_active,
+                               "could not restore runner's original screensaver enable flag")
+                if saver_timeout() != original_timeout:
+                    set_saver_timeout(original_timeout)
+            finally:
+                for name, entry in saved.items():
+                    if entry is None:
+                        if profile_value(profile, name) is not None:
+                            winreg.DeleteValue(profile, name)
+                    else:
+                        value, kind = entry
+                        winreg.SetValueEx(profile, name, 0, kind, value)
 
 
 def run_closed_lease(executable, duration):
@@ -136,46 +209,43 @@ def status(observer):
 
 
 def check_recovery(executable, journal):
-    original = active()
     with connection(executable) as observer:
         require("Tool pause: not active" in status(observer), "runner must start without an active pause")
-        try:
-            if not original:
-                set_active(True)
-
-            for mode in ("disconnect", "kill", "peer resume", "timer"):
-                with connection(executable) as owner:
-                    lease = owner.ok("screensaver", {
-                        "action": "pause", "seconds": 3 if mode == "timer" else 30,
-                    })["structuredContent"]
-                    require(lease["paused"] is True, f"{mode}: helper did not report readiness")
-                    require(not active(), f"{mode}: pause was acknowledged before the state changed")
-                    require(len(list(journal.glob("screensaver-pause-*.state"))) == 1,
-                            f"{mode}: expected one durable journal while paused")
-                    if mode == "disconnect":
-                        competing = observer.call("screensaver", {"action": "pause", "seconds": 5})
-                        require(competing["isError"] is True and not active(),
-                                "a second connection must leave the first pause in place")
-                        owner.close()
-                        eventually(lambda: mcp_eof(owner.process), "MCP stdout stayed open after exit")
-                    elif mode == "kill":
-                        owner.process.kill()  # Windows TerminateProcess, never an orderly shutdown.
-                        require(owner.process.wait(timeout=5) != 0, "forced exit should be nonzero")
-                        eventually(lambda: mcp_eof(owner.process), "MCP stdout stayed open after death")
-                    elif mode == "peer resume":
-                        observer.ok("screensaver", {"action": "resume"})
-
-                    eventually(lambda: active() and not list(journal.glob("screensaver-pause-*.state"))
-                               and "Tool pause: not active" in status(observer),
-                               f"{mode}: helper did not finish and restore the state")
-                    print(f"screensaver {mode}: ok")
-        finally:
+        with enabled_saver_fixture():
             try:
+                check_pause_modes(executable, journal, observer)
+            finally:
                 if list(journal.glob("screensaver-pause-*.state")):
                     observer.ok("screensaver", {"action": "resume"})
-            finally:
-                if active() != original:
-                    set_active(original)
+
+
+def check_pause_modes(executable, journal, observer):
+    for mode in ("disconnect", "kill", "peer resume", "timer"):
+        with connection(executable) as owner:
+            lease = owner.ok("screensaver", {
+                "action": "pause", "seconds": 3 if mode == "timer" else 30,
+            })["structuredContent"]
+            require(lease["paused"] is True, f"{mode}: helper did not report readiness")
+            require(not active(), f"{mode}: pause was acknowledged before the state changed")
+            require(len(list(journal.glob("screensaver-pause-*.state"))) == 1,
+                    f"{mode}: expected one durable journal while paused")
+            if mode == "disconnect":
+                competing = observer.call("screensaver", {"action": "pause", "seconds": 5})
+                require(competing["isError"] is True and not active(),
+                        "a second connection must leave the first pause in place")
+                owner.close()
+                eventually(lambda: mcp_eof(owner.process), "MCP stdout stayed open after exit")
+            elif mode == "kill":
+                owner.process.kill()  # Windows TerminateProcess, never an orderly shutdown.
+                require(owner.process.wait(timeout=5) != 0, "forced exit should be nonzero")
+                eventually(lambda: mcp_eof(owner.process), "MCP stdout stayed open after death")
+            elif mode == "peer resume":
+                observer.ok("screensaver", {"action": "resume"})
+
+            eventually(lambda: active() and not list(journal.glob("screensaver-pause-*.state"))
+                       and "Tool pause: not active" in status(observer),
+                       f"{mode}: helper did not finish and restore the state")
+            print(f"screensaver {mode}: ok")
 
 
 def main():
