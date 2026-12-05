@@ -23,6 +23,13 @@ file(DOWNLOAD "https://github.com/nlohmann/json/releases/download/v3.12.0/json.h
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS tools.json)
 file(READ "${CMAKE_CURRENT_SOURCE_DIR}/tools.json" TOOL_DEFINITIONS)
 configure_file(catalog_data.hpp.in catalog_data.hpp @ONLY)
+# trycua/cua-inspired extension tools, one definition file per module.
+foreach(module input clipboard observe recording)
+    string(TOUPPER "${module}" module_upper)
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS parity/cua/${module}.json)
+    file(READ "${CMAKE_CURRENT_SOURCE_DIR}/parity/cua/${module}.json" CUA_${module_upper}_TOOLS)
+endforeach()
+configure_file(parity/cua_tools_data.hpp.in cua_tools_data.hpp @ONLY)
 
 add_library(visual_capture STATIC capture.cpp)
 target_link_libraries(visual_capture PUBLIC autogui_sdk windowscodecs ole32 crypt32 uuid gdi32 user32)
@@ -32,12 +39,15 @@ target_compile_options(visual_capture PRIVATE -Wall -Wextra -Wpedantic)
 # rsautogui 3e52013 tool contract (all 27 tools), ported under parity/.
 set(parity_window_sources parity/desktop.cpp parity/window_info.cpp parity/window_tools.cpp)
 set(parity_ui_sources parity/uia_client.cpp parity/ui_tools.cpp)
+set(parity_cua_sources parity/cua_tools.cpp parity/cua_input.cpp parity/cua_clipboard.cpp
+    parity/cua_observe.cpp parity/cua_recording.cpp)
 set(parity_locate_sources parity/locate_tools.cpp parity/paste_tools.cpp parity/image_file.cpp)
 add_library(parity_tools STATIC
     parity/session.cpp parity/errors.cpp parity/display.cpp parity/capture_tools.cpp
     parity/png_encoder_wic.cpp parity/pointer_tools.cpp parity/keyboard_tools.cpp
     parity/status_tools.cpp parity/change_tools.cpp parity/batch_tools.cpp
     parity/screensaver_tools.cpp
+    ${parity_cua_sources}
     ${parity_window_sources} ${parity_ui_sources} ${parity_locate_sources})
 set(parity_system_libraries windowscodecs ole32 oleaut32 uuid gdi32 user32 wtsapi32 secur32
     advapi32 shlwapi psapi)
@@ -45,7 +55,8 @@ target_link_libraries(parity_tools PUBLIC autogui_sdk ${parity_system_libraries}
 target_compile_features(parity_tools PUBLIC cxx_std_20)
 # GCC 12 reports -Wrestrict and -Wmaybe-uninitialized inside libstdc++ and json.hpp at -O2.
 target_compile_options(parity_tools PRIVATE -Wall -Wextra -Wpedantic -Wno-restrict -Wno-maybe-uninitialized)
-target_include_directories(parity_tools PUBLIC parity "${CMAKE_CURRENT_BINARY_DIR}/deps")
+target_include_directories(parity_tools PUBLIC parity "${CMAKE_CURRENT_BINARY_DIR}/deps"
+    "${CMAKE_CURRENT_BINARY_DIR}")
 
 add_executable(cppautogui-control main.cpp catalog.cpp visual_session.cpp)
 target_link_libraries(cppautogui-control PRIVATE visual_capture parity_tools)

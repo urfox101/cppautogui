@@ -1,5 +1,6 @@
 #include "catalog.hpp"
 #include "catalog_data.hpp"
+#include "parity/cua_tools.hpp"
 #include "parity/session.hpp"
 
 #include <algorithm>
@@ -20,6 +21,8 @@ const json& served_catalog() {
         for (const auto& tool : tool_catalog()) {
             if (tool.at("name") == "screen_size") tools.push_back(tool);
         }
+        // trycua/cua-inspired extensions follow screen_size.
+        for (const auto& tool : parity::cua_definitions()) tools.push_back(tool);
         return tools;
     }();
     return catalog;

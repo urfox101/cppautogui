@@ -11,6 +11,9 @@ from pathlib import Path
 import subprocess
 import sys
 
+CUA_DIR = Path(__file__).resolve().parents[1] / "native" / "parity" / "cua"
+CUA_TOOLS = [tool["name"] for module in ("input", "clipboard", "observe", "recording")
+             for tool in json.loads((CUA_DIR / f"{module}.json").read_text(encoding="utf-8"))]
 REFERENCE = Path(__file__).resolve().parents[1] / "native" / "parity" / "rsautogui_tools.json"
 
 
@@ -100,8 +103,8 @@ def run(executable, pointer=False):
     try:
         tools = client.request("tools/list")["tools"]
         require(tools[:27] == reference, "tools/list must start with the 27 rsautogui definitions")
-        require([tool["name"] for tool in tools[27:]] == ["screen_size"],
-                "screen_size is the only extension")
+        require([tool["name"] for tool in tools[27:]] == ["screen_size", *CUA_TOOLS],
+                "screen_size then the cua extensions follow the rsautogui tools")
 
         status = client.ok("session_status")["structuredContent"]
         require(isinstance(status["ready"], bool), "session_status reports readiness")

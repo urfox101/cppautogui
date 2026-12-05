@@ -3,6 +3,7 @@
 #include "capture.hpp"
 #include "catalog.hpp"
 #include "parity/errors.hpp"
+#include "parity/cua_tools.hpp"
 #include "parity/session.hpp"
 
 #include <autogui/mcp_session.hpp>
@@ -138,7 +139,8 @@ Route route_of(const std::string& name, const json& arguments) {
 // plus the read-only screen_size extension).
 bool preserves_proof(const std::string& name) {
     return requires_capture(name) || name == "drag_path" || name == "cursor_position"
-        || name == "session_status" || name == "run" || name == "screen_size";
+        || name == "session_status" || name == "run" || name == "screen_size"
+        || parity::cua_preserves_proof(name);
 }
 
 } // namespace

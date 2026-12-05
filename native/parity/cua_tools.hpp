@@ -1,0 +1,39 @@
+#pragma once
+// Extensions inspired by trycua/cua's cua-driver tool set. They are served
+// after the 27 rsautogui tools and screen_size and never change those
+// definitions. Each module validates its own arguments before any side effect.
+
+#include "session.hpp"
+
+#include <string>
+#include <string_view>
+
+namespace cppautogui::native::parity {
+
+// Definitions of every extension tool, in tools/list order:
+// input, clipboard, observe, recording (native/parity/cua/*.json).
+[[nodiscard]] const json& cua_definitions();
+[[nodiscard]] bool is_cua_tool(std::string_view name) noexcept;
+// Tools that still run after the stop chord (they only read, or only release).
+// `arguments` lets mouse_up allow itself only without coordinates.
+[[nodiscard]] bool cua_allowed_after_stop(std::string_view name, const json& arguments) noexcept;
+// Tools that leave the latest capture proof usable.
+[[nodiscard]] bool cua_preserves_proof(std::string_view name) noexcept;
+
+// Dispatches one extension tool to its module.
+ToolResult call_cua(Session&, const std::string& name, const json& args, const Check&);
+
+// Module entry points (one source file each).
+// cua_input.cpp: key_down, key_up, mouse_down, mouse_up, release_inputs
+ToolResult call_cua_input(Session&, const std::string& name, const json& args, const Check&);
+// Releases every key and button the session holds. Never throws; called by
+// the Session destructor and when the stop chord is seen.
+void cua_release_held_inputs(Session&) noexcept;
+// cua_clipboard.cpp: clipboard_read, clipboard_write
+ToolResult call_cua_clipboard(Session&, const std::string& name, const json& args, const Check&);
+// cua_observe.cpp: zoom, get_window_state, list_apps, health_report
+ToolResult call_cua_observe(Session&, const std::string& name, const json& args, const Check&);
+// cua_recording.cpp: start_recording, stop_recording, recording_status
+ToolResult call_cua_recording(Session&, const std::string& name, const json& args, const Check&);
+
+} // namespace cppautogui::native::parity
