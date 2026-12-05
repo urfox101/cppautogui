@@ -50,6 +50,8 @@ jobs:
         run: python tests/visual_mcp_smoke.py dist/visual-native/cppautogui-control.exe --pointer
       - name: Verify the rsautogui tool contract in the runner desktop
         run: python tests/parity_mcp_smoke.py dist/visual-native/cppautogui-control.exe --pointer
+      - name: Verify the cua extension tools in the runner desktop
+        run: python tests/cua_mcp_smoke.py dist/visual-native/cppautogui-control.exe --pointer
       - name: Install and uninstall the native Windows build
         run: |
           $setup = ./packaging/build-windows-installer.ps1 -Version 0.4.0 -DistributionRoot dist/visual-stage
