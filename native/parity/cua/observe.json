@@ -1,0 +1,463 @@
+[
+  {
+    "name": "zoom",
+    "title": "Zoom into capture",
+    "description": "Returns a full-resolution PNG of a rectangle of the latest capture, given in pixels of that capture's image. Reads the stored frame, takes no new screenshot and leaves the capture_id usable.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "capture_id": {
+          "type": "string",
+          "description": "capture_id returned by capture, display_capture or get_window_state in this connection, valid for 60 seconds. Zoom does not consume it."
+        },
+        "target": {
+          "type": "string",
+          "description": "Session target from the latest windows_list. Re-list invalidates previous targets."
+        },
+        "display": {
+          "type": "string",
+          "description": "Display reference of the latest display_capture. Supply exactly one of target or display."
+        },
+        "x": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Left edge of the rectangle in pixels of the captured PNG (the image returned with capture_id)."
+        },
+        "y": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Top edge of the rectangle in pixels of the captured PNG."
+        },
+        "width": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Rectangle width in pixels of the captured PNG; x+width must not exceed the image width."
+        },
+        "height": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Rectangle height in pixels of the captured PNG; y+height must not exceed the image height."
+        },
+        "max_width": {
+          "type": "integer",
+          "minimum": 256,
+          "maximum": 16384,
+          "description": "Optional downscale of the zoomed PNG to at most this width. Without it the crop is returned at full captured resolution."
+        }
+      },
+      "required": [
+        "capture_id",
+        "x",
+        "y",
+        "width",
+        "height"
+      ]
+    },
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false,
+      "readOnlyHint": true
+    },
+    "outputSchema": {
+      "type": "object",
+      "additionalProperties": true,
+      "description": "Zoom metadata; the PNG is returned as an image content block.",
+      "properties": {
+        "capture_id": {
+          "type": "string"
+        },
+        "target": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "display": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "region": {
+          "type": "object",
+          "properties": {
+            "left": {
+              "type": "integer"
+            },
+            "top": {
+              "type": "integer"
+            },
+            "width": {
+              "type": "integer"
+            },
+            "height": {
+              "type": "integer"
+            }
+          },
+          "description": "Zoomed area in Windows desktop physical pixels."
+        },
+        "source": {
+          "type": "object",
+          "properties": {
+            "left": {
+              "type": "integer"
+            },
+            "top": {
+              "type": "integer"
+            },
+            "width": {
+              "type": "integer"
+            },
+            "height": {
+              "type": "integer"
+            }
+          },
+          "description": "The requested rectangle in pixels of the captured PNG (left/top/width/height)."
+        },
+        "scale": {
+          "type": "number",
+          "description": "Zoomed PNG width divided by region width."
+        },
+        "image": {
+          "type": "object",
+          "properties": {
+            "width": {
+              "type": "integer"
+            },
+            "height": {
+              "type": "integer"
+            }
+          },
+          "description": "Size of the returned zoom PNG."
+        },
+        "coordinates": {
+          "type": "string"
+        },
+        "note": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "capture_id",
+        "region",
+        "source",
+        "scale",
+        "image"
+      ]
+    }
+  },
+  {
+    "name": "get_window_state",
+    "title": "Window state",
+    "description": "One call for ui_snapshot then capture of a window target. Returns {ui, capture} (the ui_snapshot and capture structured results; capture.capture_id is a fresh single-use proof for click_at and the other pointer tools) and the PNG. Capture activates the window, so the target must be able to take foreground focus.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "target": {
+          "type": "string",
+          "description": "Session target from the latest windows_list. Re-list invalidates previous targets."
+        },
+        "max_width": {
+          "type": "integer",
+          "minimum": 256,
+          "maximum": 16384,
+          "description": "Downscale the PNG to at most this width."
+        }
+      },
+      "required": [
+        "target"
+      ]
+    },
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": false,
+      "readOnlyHint": true
+    },
+    "outputSchema": {
+      "type": "object",
+      "additionalProperties": true,
+      "description": "Merged UI Automation tree and capture metadata; the PNG is returned as an image content block.",
+      "properties": {
+        "target": {
+          "type": "string"
+        },
+        "ui": {
+          "type": "object",
+          "description": "Structured result of ui_snapshot."
+        },
+        "capture": {
+          "type": "object",
+          "description": "Structured result of capture, including capture_id, region and image."
+        }
+      },
+      "required": [
+        "ui",
+        "capture"
+      ]
+    }
+  },
+  {
+    "name": "list_apps",
+    "title": "List apps",
+    "description": "Lists running processes that own visible top-level windows: pid, process name, executable path, window count, titles and whether one is in the foreground.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {}
+    },
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false,
+      "readOnlyHint": true
+    },
+    "outputSchema": {
+      "type": "object",
+      "additionalProperties": true,
+      "properties": {
+        "count": {
+          "type": "integer"
+        },
+        "apps": {
+          "type": "array",
+          "description": "Sorted by process name.",
+          "items": {
+            "type": "object",
+            "properties": {
+              "pid": {
+                "type": "integer"
+              },
+              "process": {
+                "type": "string"
+              },
+              "path": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "Null when the process denies access."
+              },
+              "windows": {
+                "type": "integer",
+                "description": "Visible, non-cloaked, titled top-level windows."
+              },
+              "titles": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "maxItems": 5,
+                "description": "Up to 5 titles, each at most 120 characters."
+              },
+              "foreground": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "pid",
+              "process",
+              "path",
+              "windows",
+              "titles",
+              "foreground"
+            ]
+          }
+        }
+      },
+      "required": [
+        "count",
+        "apps"
+      ]
+    }
+  },
+  {
+    "name": "health_report",
+    "title": "Health report",
+    "description": "Reports version, Windows build, DPI awareness, session type and lock state, elevation, UI Automation availability, displays, stop latch and screensaver state, with a hint for each problem found.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {}
+    },
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false,
+      "readOnlyHint": true
+    },
+    "outputSchema": {
+      "type": "object",
+      "additionalProperties": true,
+      "description": "A probe that fails is reported as null plus an entry in problems; the call itself still succeeds.",
+      "properties": {
+        "version": {
+          "type": "string"
+        },
+        "windows": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "properties": {
+            "major": {
+              "type": "integer"
+            },
+            "minor": {
+              "type": "integer"
+            },
+            "build": {
+              "type": "integer"
+            }
+          }
+        },
+        "dpi_awareness": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "unaware, system or per_monitor."
+        },
+        "session": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "properties": {
+            "id": {
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "remote": {
+              "type": "boolean"
+            },
+            "locked": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "input_desktop": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "connect_state": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "console_id": {
+              "type": [
+                "integer",
+                "null"
+              ]
+            }
+          }
+        },
+        "elevated": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "uia_available": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "displays": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "properties": {
+            "count": {
+              "type": "integer"
+            },
+            "primary": {
+              "type": [
+                "object",
+                "null"
+              ],
+              "properties": {
+                "width": {
+                  "type": "integer"
+                },
+                "height": {
+                  "type": "integer"
+                }
+              }
+            }
+          }
+        },
+        "stop": {
+          "type": "object",
+          "properties": {
+            "stopped": {
+              "type": "boolean"
+            }
+          }
+        },
+        "screensaver": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "properties": {
+            "active": {
+              "type": "boolean"
+            },
+            "running": {
+              "type": "boolean"
+            },
+            "timeout_seconds": {
+              "type": "integer"
+            },
+            "secure": {
+              "type": "boolean"
+            },
+            "paused_by_session": {
+              "type": "boolean"
+            }
+          }
+        },
+        "problems": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "code": {
+                "type": "string"
+              },
+              "hint": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code",
+              "hint"
+            ]
+          }
+        },
+        "ok": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "version",
+        "stop",
+        "problems",
+        "ok"
+      ]
+    }
+  }
+]

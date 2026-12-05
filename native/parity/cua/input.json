@@ -1,0 +1,171 @@
+[
+  {
+    "name": "key_down",
+    "title": "Hold key",
+    "description": "Activates the target window and presses a key without releasing it, for modifier-held clicks and drags. At most 8 keys stay held; key_up, release_inputs, the stop chord and the end of the connection release them.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "target": {
+          "type": "string",
+          "description": "Session target from the latest windows_list. Re-list invalidates previous targets."
+        },
+        "key": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32,
+          "description": "Key name as accepted by hotkey, e.g. shift, ctrl, alt, win, a, f5, space."
+        }
+      },
+      "required": [
+        "target",
+        "key"
+      ]
+    },
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": false,
+      "readOnlyHint": false
+    }
+  },
+  {
+    "name": "key_up",
+    "title": "Release key",
+    "description": "Releases a key held by key_down in this connection. Still runs after the stop chord.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "key": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32,
+          "description": "Key name as accepted by hotkey, e.g. shift, ctrl, alt, win, a, f5, space."
+        }
+      },
+      "required": [
+        "key"
+      ]
+    },
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false,
+      "readOnlyHint": false
+    }
+  },
+  {
+    "name": "mouse_down",
+    "title": "Hold mouse button",
+    "description": "Presses a mouse button without releasing it. Optionally moves first: give capture_id, x, y and exactly one of target or display, as for pointer_move; the capture is consumed. Released by mouse_up, release_inputs, the stop chord and the end of the connection.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "button": {
+          "type": "string",
+          "enum": [
+            "left",
+            "right",
+            "middle"
+          ],
+          "default": "left"
+        },
+        "capture_id": {
+          "type": "string",
+          "description": "Unused capture_id returned by capture, display_capture or get_window_state in this connection, valid for 60 seconds."
+        },
+        "target": {
+          "type": "string",
+          "description": "Session target from the latest windows_list. Re-list invalidates previous targets."
+        },
+        "display": {
+          "type": "string",
+          "description": "Display reference of the latest display_capture. Supply exactly one of target or display."
+        },
+        "x": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Horizontal pixel in the captured PNG, relative to its left edge."
+        },
+        "y": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Vertical pixel in the captured PNG, relative to its top edge."
+        }
+      }
+    },
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": false,
+      "readOnlyHint": false
+    }
+  },
+  {
+    "name": "mouse_up",
+    "title": "Release mouse button",
+    "description": "Releases a mouse button held by mouse_down, optionally moving first like mouse_down. Without coordinates it still runs after the stop chord.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "button": {
+          "type": "string",
+          "enum": [
+            "left",
+            "right",
+            "middle"
+          ],
+          "default": "left"
+        },
+        "capture_id": {
+          "type": "string",
+          "description": "Unused capture_id returned by capture, display_capture or get_window_state in this connection, valid for 60 seconds."
+        },
+        "target": {
+          "type": "string",
+          "description": "Session target from the latest windows_list. Re-list invalidates previous targets."
+        },
+        "display": {
+          "type": "string",
+          "description": "Display reference of the latest display_capture. Supply exactly one of target or display."
+        },
+        "x": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Horizontal pixel in the captured PNG, relative to its left edge."
+        },
+        "y": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Vertical pixel in the captured PNG, relative to its top edge."
+        }
+      }
+    },
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": false,
+      "readOnlyHint": false
+    }
+  },
+  {
+    "name": "release_inputs",
+    "title": "Release held inputs",
+    "description": "Releases every key and mouse button this connection holds. Still runs after the stop chord.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {}
+    },
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false,
+      "readOnlyHint": false
+    }
+  }
+]

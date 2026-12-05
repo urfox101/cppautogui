@@ -5,6 +5,7 @@
 #include "batch_tools.hpp"
 #include "capture_tools.hpp"
 #include "change_tools.hpp"
+#include "cua_tools.hpp"
 #include "desktop.hpp"
 #include "errors.hpp"
 #include "keyboard_tools.hpp"
@@ -137,7 +138,7 @@ Session::Session(autogui::AutoGui& gui, std::shared_ptr<autogui::stop::StopLatch
     worker_stop_guard_ = [stop = std::move(stop)] { check_stop(*stop); };
 }
 
-Session::~Session() = default;
+Session::~Session() { cua_release_held_inputs(*this); }
 
 void Session::activate(const autogui::Window& window, const Check& check) {
     desktop::apply_action(window, window_settings(), "activate", std::nullopt, check);
@@ -224,7 +225,7 @@ std::string Session::next_capture_id() {
 }
 
 bool Session::handles(std::string_view name) noexcept {
-    return listed(rsautogui_tool_names, name);
+    return listed(rsautogui_tool_names, name) || is_cua_tool(name);
 }
 
 const json& Session::definitions() {
@@ -234,12 +235,19 @@ const json& Session::definitions() {
 
 ToolResult Session::call(const std::string& name, const json& arguments, const Check& check,
                          const StepDispatch& dispatch_step) {
+    return cua_around_call(*this, name, arguments,
+                           [&] { return dispatch(name, arguments, check, dispatch_step); });
+}
+
+ToolResult Session::dispatch(const std::string& name, const json& arguments, const Check& check,
+                             const StepDispatch& dispatch_step) {
     const DepthGuard depth(depth_);
     // Once the stop chord was seen, input stays refused until restart.
     stop_.arm();
     // `screensaver status` only reads and `resume` restores the user's
     // settings; pause and stop change the desktop, so they stay refused.
-    bool read_only = listed(read_only_after_stop, name);
+    bool read_only = listed(read_only_after_stop, name) ||
+                     (is_cua_tool(name) && cua_allowed_after_stop(name, arguments));
     if (!read_only && name == "screensaver" && arguments.is_object()) {
         const auto action = arguments.find("action");
         read_only = action != arguments.end() && action->is_string() &&
@@ -255,7 +263,7 @@ ToolResult Session::call(const std::string& name, const json& arguments, const C
     });
     // Readiness queries preserve the proof; calls that can change focus,
     // pixels, targets or display references invalidate it even on failure.
-    if (!listed(preserves_proof, name)) {
+    if (!listed(preserves_proof, name) && !cua_preserves_proof(name)) {
         capture.reset();
     }
     if (name == "displays_list") {
@@ -292,6 +300,9 @@ ToolResult Session::call(const std::string& name, const json& arguments, const C
     }
     if (name == "wait_change") {
         return call_change(*this, name, arguments, guarded);
+    }
+    if (is_cua_tool(name)) {
+        return call_cua(*this, name, arguments, guarded);
     }
     if (name == "run") {
         auto result = call_batch(*this, name, arguments, guarded,

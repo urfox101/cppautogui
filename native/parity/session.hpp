@@ -86,6 +86,8 @@ class Session {
     // All tools that bring a target forward share the desktop's activation path.
     void activate(const autogui::Window& window, const Check& check);
     [[nodiscard]] std::chrono::steady_clock::time_point now() const;
+    // True once the stop chord was seen (read-only).
+    [[nodiscard]] bool stopped() const noexcept { return stop_.tripped(); }
 
     // Window targets ("w<generation>-<index>"). target() validates that the
     // window still exists; throws InvalidArgument
@@ -107,8 +109,13 @@ class Session {
     // targets or display references reset it before running (see call()).
     std::optional<CaptureProof> capture{};
 
+
     // Nesting depth of call(); above zero while `run` executes its steps.
     [[nodiscard]] std::size_t depth() const noexcept { return depth_; }
+    // Batch depth of the caller around this Session, set while a flattened
+    // 0.3.2 `run` step enters Session::call; recordings add it to depth().
+    [[nodiscard]] std::size_t outer_depth() const noexcept { return outer_depth_; }
+    void set_outer_depth(std::size_t depth) noexcept { outer_depth_ = depth; }
 
     // True when this Session implements `name`.
     [[nodiscard]] static bool handles(std::string_view name) noexcept;
@@ -127,6 +134,10 @@ class Session {
     [[nodiscard]] ModuleState& modules() noexcept { return *modules_; }
 
   private:
+    // call() without the extension hooks (cua_around_call).
+    ToolResult dispatch(const std::string& name, const json& arguments, const Check& check,
+                        const StepDispatch& dispatch_step);
+
     autogui::AutoGui& gui_;
     autogui::stop::StopLatch& stop_;
     Check worker_stop_guard_;
@@ -137,6 +148,7 @@ class Session {
     std::uint64_t display_generation_{0};
     std::uint64_t capture_generation_{0};
     std::size_t depth_{0};
+    std::size_t outer_depth_{0};
     std::unique_ptr<ModuleState> modules_;
 };
 

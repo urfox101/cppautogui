@@ -5,6 +5,7 @@
 #include "capture.hpp"
 #include "catalog.hpp"
 #include "parity/errors.hpp"
+#include "parity/cua_tools.hpp"
 #include "parity/pointer_tools.hpp"
 #include "parity/session.hpp"
 #include "parity/stop_guard.hpp"
@@ -99,6 +100,25 @@ class CaptureBackend final : public autogui::Backend {
         }
     }
 
+    using ButtonMask = std::array<bool, 3>;
+    [[nodiscard]] ButtonMask pressed_buttons() const noexcept { return mouse_down_; }
+    // Unwinds a failed call: releases buttons pressed since `entry`, except
+    // the ones in `keep` (holds a client asked for with mouse_down).
+    void release_buttons_pressed_since(const ButtonMask& entry, const ButtonMask& keep) noexcept {
+        constexpr std::array buttons{autogui::MouseButton::Left, autogui::MouseButton::Right,
+                                     autogui::MouseButton::Middle};
+        for (const auto id : buttons) {
+            const auto i = static_cast<std::size_t>(id);
+            if (mouse_down_[i] && !entry[i] && !keep[i]) {
+                try {
+                    button(id, false);
+                } catch (...) {
+                    // Keep the original action error. Shutdown can retry release.
+                }
+            }
+        }
+    }
+
   private:
     std::array<bool, 3> mouse_down_{};
     std::unique_ptr<autogui::Backend> backend_ = autogui::make_default_backend();
@@ -173,7 +193,9 @@ Route route_of(const std::string& name, const json& arguments) {
 // plus the read-only screen_size extension).
 bool preserves_proof(const std::string& name) {
     return requires_capture(name) || name == "drag_path" || name == "cursor_position"
-        || name == "session_status" || name == "run" || name == "screen_size";
+        || name == "session_status" || name == "run" || name == "screen_size"
+        // get_window_state issues a new parity proof, so the legacy one goes.
+        || (parity::cua_preserves_proof(name) && name != "get_window_state");
 }
 
 } // namespace
@@ -184,6 +206,7 @@ class VisualSession::Impl {
         : backend_(*backend), gui_(std::move(backend)), notice_(*backend_.stop),
           session_(gui_, *backend_.stop), parity_(gui_, backend_.stop) {
         backend_.stop->arm();
+        parity::cua_set_legacy_catalog(parity_, &tool_catalog());
     }
 
     json call(const std::string& name, const json& arguments) {
@@ -241,7 +264,8 @@ class VisualSession::Impl {
     // usable, a pointer attempt on one route consumes the other route's proof,
     // and any tool that can change focus, pixels or references clears both.
     void settle_proofs(const std::string& name, Route route) noexcept {
-        const bool pointer = requires_capture(name) || name == "drag_path";
+        const bool pointer = requires_capture(name) || name == "drag_path"
+            || name == "mouse_down" || name == "mouse_up";
         if (!pointer && preserves_proof(name)) return;
         if (route == Route::parity) {
             drop_legacy_proof(); // parity::Session::call applies the same rule to its own proof
@@ -259,8 +283,14 @@ class VisualSession::Impl {
         const auto route = route_of(name, arguments);
         settle_proofs(name, route);
         return with_activity(name, arguments, depth, [&] {
-            return route == Route::legacy ? dispatch(name, arguments, depth)
-                                          : dispatch_parity(name, arguments, depth);
+            if (route == Route::legacy) {
+                // Parity-route calls are recorded (and release held input
+                // after the stop chord) inside parity::Session::call.
+                return parity::cua_around_call(parity_, name, arguments,
+                                               [&] { return dispatch(name, arguments, depth); },
+                                               depth);
+            }
+            return dispatch_parity(name, arguments, depth);
         });
     }
 
@@ -268,6 +298,13 @@ class VisualSession::Impl {
     ToolResult with_activity(const std::string& name, const json& arguments, std::size_t depth,
                              Execute&& execute) {
         const auto started = std::chrono::steady_clock::now();
+        // A failed call unwinds only the buttons it pressed itself; buttons
+        // held across calls with mouse_down stay down (PR #6 review).
+        const auto entry_buttons = backend_.pressed_buttons();
+        const auto unwind = [&]() noexcept {
+            backend_.release_buttons_pressed_since(entry_buttons,
+                                                   parity::cua_held_button_mask(parity_));
+        };
         const auto settings = activity_settings();
         [[maybe_unused]] const auto activity = notice_.begin(settings.overlay);
         const auto log = [&](bool ok, std::string_view code = {}) {
@@ -280,30 +317,47 @@ class VisualSession::Impl {
         try {
             auto result = execute();
             if (result.is_error) {
-                backend_.release_mouse_buttons();
+                unwind();
             }
             log(!result.is_error, result.is_error ? result.data.value("code", std::string{}) : "");
             return result;
         } catch (const Error& error) {
             if (error.code() == ErrorCode::Stopped) {
                 backend_.stop->trip();
+                // The stop chord ends every hold. The ledger keeps any button
+                // whose release fails; the backend then retries the rest.
+                parity::cua_release_held_inputs(parity_);
+                backend_.release_mouse_buttons();
+            } else {
+                unwind();
             }
-            backend_.release_mouse_buttons();
             log(false, autogui::error_code_name(error.code()));
             throw;
         } catch (const std::invalid_argument&) {
-            backend_.release_mouse_buttons();
+            unwind();
             log(false, "invalid_argument");
             throw;
         } catch (...) {
-            backend_.release_mouse_buttons();
+            unwind();
             log(false, "internal");
             throw;
         }
     }
 
+
     ToolResult dispatch_parity(const std::string& name, const json& arguments, std::size_t depth,
                                const parity::Check& check = {}) {
+        // A flattened 0.3.2 run step reaches Session::call at depth 0; record
+        // it at this batch depth instead.
+        struct OuterDepth {
+            parity::Session& session;
+            std::size_t saved;
+            OuterDepth(parity::Session& s, std::size_t depth) noexcept
+                : session(s), saved(s.outer_depth()) { s.set_outer_depth(depth); }
+            ~OuterDepth() { session.set_outer_depth(saved); }
+            OuterDepth(const OuterDepth&) = delete;
+            OuterDepth& operator=(const OuterDepth&) = delete;
+        } const outer{parity_, depth};
         const auto step = [this, depth](const std::string& tool, const json& args,
                                         const parity::Check& guard) {
             // A structured batch always uses the parity contract for its steps.

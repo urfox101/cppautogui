@@ -60,7 +60,7 @@ The first configuration downloads the checksum-pinned nlohmann/json 3.12.0 heade
 
 ### rsautogui tool contract
 
-`tools/list` returns the 27 tool definitions of rsautogui at commit 3e52013 unchanged (name, title, description, input and output schema, read-only annotation), followed by the `screen_size` extension. The reference copy is `native/parity/rsautogui_tools.json`. The tools are:
+`tools/list` returns the 27 tool definitions of rsautogui at commit 3e52013 unchanged (name, title, description, input and output schema, read-only annotation), followed by the `screen_size` extension and the 14 cua extensions described in the next section. The reference copy is `native/parity/rsautogui_tools.json`. The tools are:
 
 - **Session and displays:** `session_status`, `cursor_position`, `displays_list`, `display_capture`.
 - **Windows:** `windows_list`, `window_wait`, `window_control`, `window_to_display`, `app_launch`.
@@ -98,6 +98,34 @@ The action log goes to `%LOCALAPPDATA%\AutoGui\logs\actions-YYYY-MM-DD.jsonl`. E
 Scaled PNGs produced by the Windows Imaging Component can differ slightly from rsautogui's pixels. Size and coordinate mapping are the same.
 
 `python tests/parity_mcp_smoke.py dist/visual-native/cppautogui-control.exe` checks this contract using read-only tools. Add `--pointer` to also move the pointer through a display capture.
+
+### cua extensions
+
+Inspired by the cua-driver tool set of [trycua/cua](https://github.com/trycua/cua). These 14 tools are appended after `screen_size`; the rsautogui definitions above are unchanged.
+
+| Tool | What it does | Still runs after stop chord | Keeps capture proof |
+| --- | --- | --- | --- |
+| `key_down` | Holds a key down on a window target. | No | No |
+| `key_up` | Releases a key held by `key_down`. | Yes | No |
+| `mouse_down` | Presses a mouse button, optionally moving first. | No | No |
+| `mouse_up` | Releases a mouse button, optionally moving first. | Only without coordinates | No |
+| `release_inputs` | Releases every key and button this connection holds. | Yes | No |
+| `clipboard_read` | Returns the clipboard's Unicode text. | Yes | Yes |
+| `clipboard_write` | Places Unicode text on the clipboard without pasting it. | No | No |
+| `zoom` | Returns a full-resolution PNG of a rectangle of the latest capture. | Yes | Yes |
+| `get_window_state` | Returns the UI Automation tree and a PNG with a new `capture_id`. | No | Yes, replaced by its new capture |
+| `list_apps` | Lists processes that own visible top-level windows. | Yes | Yes |
+| `health_report` | Reports version, Windows build, DPI, session, UI Automation, displays and stop state. | Yes | Yes |
+| `start_recording` | Records later tool calls of this connection as a trajectory. | Yes | Yes |
+| `stop_recording` | Stops the trajectory and returns its folder and step count. | Yes | Yes |
+| `recording_status` | Reports whether a trajectory is being recorded, its folder and step count. | Yes | Yes |
+
+- Held keys and buttons are released by `key_up`, `mouse_up`, `release_inputs`, the stop chord and the end of the connection. At most 8 keys stay held at once.
+- Clipboard text and typed text never appear in the action log or in a recording.
+- `zoom` reads the stored frame of the latest capture and takes no new screenshot, so its `capture_id` stays usable.
+- A recording goes to `%LOCALAPPDATA%\AutoGui\recordings\<UTC time>` unless `start_recording` gets a `directory`. The folder holds `trajectory.jsonl`, one line per call, and the PNG images returned by those calls.
+
+`python tests/cua_mcp_smoke.py dist/visual-native/cppautogui-control.exe` checks the definitions and argument validation, and runs the read-only tools, clipboard round trip and recording. Add `--pointer` to also move the pointer, hold and release shift, and make one middle-button click at the current pointer position.
 
 ### Rebuild the published 0.3.2 installer
 

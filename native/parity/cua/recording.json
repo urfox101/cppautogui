@@ -1,0 +1,61 @@
+[
+  {
+    "name": "start_recording",
+    "title": "Start recording",
+    "description": "Records every later tool call of this connection as a trajectory: one JSON line per call in trajectory.jsonl, with typed and clipboard text redacted, and each returned PNG saved next to it.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "directory": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Absolute folder for the trajectory; created if missing. Default: %LOCALAPPDATA%\\AutoGui\\recordings\\<UTC time>."
+        },
+        "images": {
+          "type": "boolean",
+          "default": true,
+          "description": "Save returned PNG images."
+        }
+      }
+    },
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": false,
+      "readOnlyHint": false
+    }
+  },
+  {
+    "name": "stop_recording",
+    "title": "Stop recording",
+    "description": "Stops the trajectory recording and returns its folder and step count.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {}
+    },
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false,
+      "readOnlyHint": false
+    }
+  },
+  {
+    "name": "recording_status",
+    "title": "Recording status",
+    "description": "Reports whether a trajectory is being recorded, its folder and step count.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {}
+    },
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false,
+      "readOnlyHint": true
+    }
+  }
+]

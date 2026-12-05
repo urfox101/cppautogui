@@ -1,0 +1,42 @@
+[
+  {
+    "name": "clipboard_read",
+    "title": "Read clipboard",
+    "description": "Returns the clipboard's Unicode text (null when the clipboard is empty or holds no text), its format (text, empty or non_text) and length; text beyond 100000 characters is cut and marked truncated. The text is never written to the action log or a recording.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {}
+    },
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false,
+      "readOnlyHint": true
+    }
+  },
+  {
+    "name": "clipboard_write",
+    "title": "Write clipboard",
+    "description": "Places Unicode text on the clipboard without pasting it. The text is never written to the action log or a recording.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "text": {
+          "type": "string",
+          "maxLength": 100000
+        }
+      },
+      "required": [
+        "text"
+      ]
+    },
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false,
+      "readOnlyHint": false
+    }
+  }
+]

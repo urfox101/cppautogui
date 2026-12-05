@@ -15,6 +15,9 @@ import tempfile
 import threading
 import time
 import zlib
+CUA_DIR = Path(__file__).resolve().parents[1] / "native" / "parity" / "cua"
+CUA_TOOLS = [tool["name"] for module in ("input", "clipboard", "observe", "recording")
+             for tool in json.loads((CUA_DIR / f"{module}.json").read_text(encoding="utf-8"))]
 
 
 COLORS = ((221, 46, 68), (33, 131, 222))
@@ -179,8 +182,8 @@ def check_schemas(client):
     require(initialized["protocolVersion"] == "2025-11-25", "MCP protocol version mismatch")
     client.send("notifications/initialized", notification=True)
     served = client.send("tools/list")["tools"]
-    require(len(served) == 28 and TOOL_ARGS.keys() <= {tool["name"] for tool in served},
-            "tools/list must serve the 27 rsautogui tools plus screen_size")
+    require(len(served) == 28 + len(CUA_TOOLS) and TOOL_ARGS.keys() <= {tool["name"] for tool in served},
+            "tools/list must serve the 27 rsautogui tools, screen_size and the cua extensions")
     # The 0.3.2 argument shapes below stay accepted; they are validated against this catalog.
     tools = json.loads((Path(__file__).resolve().parents[1] / "native" / "tools.json").read_text(encoding="utf-8"))
     require({tool["name"] for tool in tools} == TOOL_ARGS.keys() and len(tools) == 13, "legacy tool inventory changed")
