@@ -21,15 +21,12 @@ namespace cppautogui::native::parity::cua_recording {
 inline constexpr std::size_t kMaxRecordedStringBytes = 2048;
 inline constexpr std::size_t kMaxRecordedItems = 200;
 
-// {"redacted": true, "length": <Unicode scalar values>} for a string;
-// {"redacted": true} for any other value.
-[[nodiscard]] nlohmann::json redacted(const nlohmann::json& value);
+// The catalog recorded arguments are redacted against (with
+// redact_tool_arguments, the action log's policy): the 27 rsautogui tools
+// and the extension tools.
+[[nodiscard]] const nlohmann::json& recording_catalog();
 
-// Arguments with secret text replaced: `text` of type_text, paste_text and
-// clipboard_write, `value` of ui_set_value, and the same inside run steps.
-[[nodiscard]] nlohmann::json redact_arguments(std::string_view tool, const nlohmann::json& args);
-
-// structuredContent with clipboard_read's text redacted and large strings
+// structuredContent with clipboard_read's text replaced by "[n chars]" and large strings
 // and arrays trimmed (trim_large).
 [[nodiscard]] nlohmann::json redact_result(std::string_view tool, const nlohmann::json& data);
 
@@ -60,10 +57,13 @@ struct Entry {
     std::optional<std::string> image{};
 };
 
-// The JSON object written as one trajectory line (arguments and result
-// redacted).
-[[nodiscard]] nlohmann::json trajectory_line(const Entry& entry);
-// trajectory_line(entry) serialized on one line, ending in '\n'.
-[[nodiscard]] std::string trajectory_text(const Entry& entry);
+// The JSON object written as one trajectory line: arguments redacted with
+// redact_tool_arguments(recording_catalog(), fallback), result with
+// redact_result.
+[[nodiscard]] nlohmann::json trajectory_line(const Entry& entry,
+                                             const nlohmann::json* fallback = nullptr);
+// trajectory_line serialized on one line, ending in '\n'.
+[[nodiscard]] std::string trajectory_text(const Entry& entry,
+                                          const nlohmann::json* fallback = nullptr);
 
 } // namespace cppautogui::native::parity::cua_recording

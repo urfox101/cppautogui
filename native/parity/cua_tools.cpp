@@ -75,7 +75,8 @@ ToolResult call_cua(Session& session, const std::string& name, const json& args,
 }
 
 ToolResult cua_around_call(Session& session, const std::string& name, const json& arguments,
-                           const std::function<ToolResult()>& dispatch) {
+                           const std::function<ToolResult()>& dispatch,
+                           std::optional<std::size_t> depth) {
     // Runs on success and on every error, including the stopped error the
     // latch raises for input tools after the chord.
     struct ReleaseWhenStopped {
@@ -86,7 +87,7 @@ ToolResult cua_around_call(Session& session, const std::string& name, const json
             }
         }
     } const release{session};
-    return cua_record_call(session, name, arguments, dispatch);
+    return cua_record_call(session, name, arguments, dispatch, depth);
 }
 
 } // namespace cppautogui::native::parity

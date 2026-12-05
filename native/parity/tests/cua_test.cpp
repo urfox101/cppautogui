@@ -352,31 +352,55 @@ void clipboard_arguments() {
 
 // ---- recording: pure helpers -----------------------------------------------
 
+// Recorded arguments go through the action log's redact_tool_arguments.
+json recorded_arguments(const std::string& tool, const json& args,
+                        const json* fallback = nullptr) {
+    cua_recording::Entry entry;
+    entry.tool = tool;
+    entry.arguments = args;
+    return cua_recording::trajectory_line(entry, fallback).at("arguments");
+}
+
 void redaction() {
     using namespace cua_recording;
-    const json redacted6{{"redacted", true}, {"length", 6}};
-    CHECK(redact_arguments("type_text", json{{"target", "w1-0"}, {"text", "secret"}}) ==
-          json({{"target", "w1-0"}, {"text", redacted6}}));
-    CHECK(redact_arguments("paste_text", json{{"target", "w1-0"}, {"text", "secret"}}).at("text") ==
-          redacted6);
-    CHECK(redact_arguments("clipboard_write", json{{"text", "\xE4\xB8\xAD"}}).at("text") ==
-          json({{"redacted", true}, {"length", 1}}));
-    CHECK(redact_arguments("ui_set_value", json{{"value", "secret"}, {"name", "Password"}}) ==
-          json({{"value", redacted6}, {"name", "Password"}}));
-    CHECK(redact_arguments("clipboard_write", json{{"text", 5}}).at("text") ==
-          json({{"redacted", true}}));
-    CHECK(redact_arguments("hotkey", json{{"keys", {"ctrl", "a"}}}) == json({{"keys", {"ctrl", "a"}}}));
-    CHECK(redact_arguments("type_text", json("not an object")) == json("not an object"));
+    CHECK(recorded_arguments("type_text", json{{"target", "w1-0"}, {"text", "secret"}}) ==
+          json({{"target", "w1-0"}, {"text", "[6 chars]"}}));
+    CHECK(recorded_arguments("paste_text", json{{"target", "w1-0"}, {"text", "secret"}}).at("text") ==
+          "[6 chars]");
+    CHECK(recorded_arguments("clipboard_write", json{{"text", "\xE4\xB8\xAD"}}).at("text") ==
+          "[1 chars]");
+    CHECK(recorded_arguments("ui_set_value", json{{"target", "w1-0"}, {"text", "secret"}}) ==
+          json({{"target", "w1-0"}, {"text", "[6 chars]"}}));
+    CHECK(recorded_arguments("clipboard_write", json{{"text", 5}}).at("text") == nullptr);
+    CHECK(recorded_arguments("key_down", json{{"target", "w1-0"}, {"key", "shift"}}) ==
+          json({{"target", "w1-0"}, {"key", "shift"}}));
+    CHECK(recorded_arguments("hotkey", json{{"target", "w1-0"}, {"keys", {"ctrl", "a"}}}) ==
+          json({{"target", "w1-0"}, {"keys", {"ctrl", "a"}}}));
+    // Unknown fields and unknown tools never reach the trajectory.
+    CHECK(recorded_arguments("type_text", json{{"text", "secret"}, {"secret_key", "secret"}}) ==
+          json({{"text", "[6 chars]"}}));
+    CHECK(recorded_arguments("no_such_tool", json{{"text", "secret"}}) == json::object());
+    CHECK(recorded_arguments("type_text", json("secret")) == json::object());
+    // Nested run steps are redacted too.
     const json run{{"steps",
                     {{{"tool", "type_text"}, {"arguments", {{"target", "w1-0"}, {"text", "secret"}}}},
                      {{"tool", "capture"}, {"arguments", {{"target", "w1-0"}}}},
-                     {{"tool", "ui_set_value"}, {"arguments", {{"value", "secret"}}}}}}};
-    const auto run_redacted = redact_arguments("run", run);
+                     {{"tool", "ui_set_value"}, {"arguments", {{"target", "w1-0"}, {"text", "secret"}}}}}}};
+    const auto run_redacted = recorded_arguments("run", run);
     CHECK(run_redacted.dump().find("secret") == std::string::npos);
+    CHECK(run_redacted.at("steps")[0].at("arguments").at("text") == "[6 chars]");
     CHECK(run_redacted.at("steps")[1] == run.at("steps")[1]);
+    // Legacy-route fields come from the fallback catalog.
+    const json legacy = json::array({{{"name", "capture"},
+                                      {"inputSchema",
+                                       {{"type", "object"},
+                                        {"properties", {{"legacy_only", {{"type", "integer"}}}}}}}}});
+    CHECK(recorded_arguments("capture", json{{"legacy_only", 3}}) == json::object());
+    CHECK(recorded_arguments("capture", json{{"legacy_only", 3}}, &legacy) ==
+          json({{"legacy_only", 3}}));
 
     CHECK(redact_result("clipboard_read", json{{"text", "secret"}, {"format", "text"}}) ==
-          json({{"text", redacted6}, {"format", "text"}}));
+          json({{"text", "[6 chars]"}, {"format", "text"}}));
     CHECK(redact_result("clipboard_read", json{{"text", nullptr}, {"format", "empty"}}).at("text") ==
           nullptr);
 }
@@ -431,7 +455,7 @@ void jsonl_format() {
                         {"ok", false},
                         {"error", {{"code", "invalid_argument"},
                                    {"message", "invalid argument: unknown/stale target; call windows_list again"}}},
-                        {"arguments", {{"target", "w9-9"}, {"text", {{"redacted", true}, {"length", 12}}}}},
+                        {"arguments", {{"target", "w9-9"}, {"text", "[12 chars]"}}},
                         {"result", nullptr},
                         {"image", nullptr}}));
     const auto text = trajectory_text(entry);
@@ -447,7 +471,7 @@ void jsonl_format() {
     const auto ok_line = trajectory_line(ok);
     CHECK(!ok_line.contains("error"));
     CHECK(ok_line.at("image") == "4.png");
-    CHECK(ok_line.at("result").at("text") == json({{"redacted", true}, {"length", 7}}));
+    CHECK(ok_line.at("result").at("text") == "[7 chars]");
 }
 
 // ---- recording through the Session -----------------------------------------
@@ -529,7 +553,7 @@ void recording_session() {
         CHECK(lines[0].at("tool") == "clipboard_write");
         CHECK(lines[0].at("ok") == false);
         CHECK(lines[0].at("error").at("code") == "invalid_argument");
-        CHECK(lines[0].at("arguments").at("text") == json({{"redacted", true}, {"length", 7}}));
+        CHECK(lines[0].at("arguments").at("text") == "[7 chars]");
         CHECK(lines[1].at("tool") == "mouse_down");
         CHECK(lines[1].at("ok") == true);
         CHECK(lines[1].at("result").at("held_buttons") == json({"left"}));
