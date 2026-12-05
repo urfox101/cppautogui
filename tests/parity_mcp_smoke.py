@@ -181,6 +181,10 @@ def run(executable, pointer=False):
         client.ok("displays_list")
         require(client.ok("session_status")["structuredContent"]["has_capture_proof"] is False,
                 "a listing clears the legacy proof as well")
+        client.ok("capture", {"max_width": 256})
+        client.ok("run", {"steps": [{"tool": "displays_list", "arguments": {}}]})
+        require(client.ok("session_status")["structuredContent"]["has_capture_proof"] is False,
+                "a structured run step also clears a legacy proof")
         old_run = client.ok("run", {"steps": [{"tool": "screen_size"}, {"tool": "session_status"}]})
         require(len(old_run["structuredContent"]["results"]) == 2, "flattened run steps")
         if pointer:

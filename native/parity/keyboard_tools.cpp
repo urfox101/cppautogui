@@ -199,8 +199,7 @@ ToolResult type_text(Session& session, const json& args, const Check& check) {
     }
     const std::size_t count = keyboard::checked_text_length(*text);
     const autogui::Window window = session.target(*target);
-    check();
-    window.activate();
+    session.activate(window, check);
     keyboard::type_batches(
         *text, check, [&] { active(window); },
         [&](std::string_view chunk) { session.gui().write(chunk); });
@@ -238,8 +237,7 @@ ToolResult hotkey(Session& session, const json& args, const Check& check) {
     // Key names and the press count are validated before any focus change.
     const std::uint32_t count = keyboard::validate_hotkey(*keys, presses);
     const autogui::Window window = session.target(*target);
-    check();
-    window.activate();
+    session.activate(window, check);
     std::vector<std::string_view> views(keys->begin(), keys->end());
     keyboard::press_chords(
         count, [&] { active(window); }, check, [&] { session.gui().hotkey(views); });

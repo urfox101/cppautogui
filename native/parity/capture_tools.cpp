@@ -224,8 +224,7 @@ ToolResult capture_window(Session& session, const json& args, const Check& check
     }
     const auto window = session.target(target);
     const Display* on = display ? &*display : nullptr;
-    check();
-    window.activate();
+    session.activate(window, check);
     active(window);
     const auto bounds = window.box_rect();
     check();

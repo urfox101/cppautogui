@@ -182,10 +182,6 @@ std::chrono::nanoseconds wait_timeout(std::optional<double> timeout, double fall
         std::chrono::duration<double>(seconds));
 }
 
-autogui::WindowSettings window_settings(Session& session) {
-    return autogui::WindowSettings::from(session.gui().settings());
-}
-
 void run_check(const Check& check) {
     if (check) {
         check();
@@ -207,7 +203,7 @@ ToolResult windows_list(Session& session, const json& args, const Check& check) 
     const desktop::WindowFilter filter = window_filter(
         std::move(title), std::move(process), foreground.value_or(false), titled_only.value_or(false));
     run_check(check);
-    std::vector<autogui::Window> windows = desktop::list(window_settings(session), filter);
+    std::vector<autogui::Window> windows = desktop::list(session.window_settings(), filter);
     std::vector<json> results = session.register_windows(std::move(windows), check);
     return ToolResult{json{{"windows", std::move(results)}, {"coordinates", kCoordinates}}};
 }
@@ -228,7 +224,7 @@ ToolResult window_wait(Session& session, const json& args, const Check& check) {
         window_filter(std::move(title), std::move(process), false, false);
     const auto start = std::chrono::steady_clock::now();
     std::vector<autogui::Window> windows =
-        desktop::wait(window_settings(session), filter, state, timeout, check);
+        desktop::wait(session.window_settings(), filter, state, timeout, check);
     std::vector<json> results = session.register_windows(std::move(windows), check);
     const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
         std::chrono::steady_clock::now() - start);
@@ -255,7 +251,7 @@ ToolResult app_launch(Session& session, const json& args, const Check& check) {
     const desktop::Launch launch{std::move(path), launch_args.value_or(std::vector<std::string>{}),
                                  std::move(cwd)};
     run_check(check);
-    const std::uint32_t pid = desktop::launch(launch);
+    const std::uint32_t pid = desktop::launch(launch, check);
     if (!wait_title) {
         return ToolResult{json{
             {"pid", pid},
@@ -264,7 +260,7 @@ ToolResult app_launch(Session& session, const json& args, const Check& check) {
     const desktop::WindowFilter filter = window_filter(std::move(wait_title), std::nullopt, false, false);
     std::vector<autogui::Window> windows;
     try {
-        windows = desktop::wait(window_settings(session), filter, desktop::WaitState::Present,
+        windows = desktop::wait(session.window_settings(), filter, desktop::WaitState::Present,
                                 timeout, check);
     } catch (const Error& e) {
         // Keep the Io kind so the caller still sees a timeout, with the pid.
@@ -312,7 +308,7 @@ ToolResult window_control(Session& session, const json& args, const Check& check
     }
     const autogui::Window window = session.target(target);
     run_check(check);
-    desktop::apply_action(window, window_settings(session), action, pair);
+    desktop::apply_action(window, session.window_settings(), action, pair, check);
     if (action == "close") {
         return ToolResult{json{
             {"close_requested", true},
@@ -331,7 +327,7 @@ ToolResult window_to_display(Session& session, const json& args, const Check& ch
     json previous = window_info(window);
     run_check(check);
     desktop::move_window_into(
-        window, window_settings(session), display_bounds(display),
+        window, session.window_settings(), display_bounds(display),
         [&display] { display_validate(display); }, [&check] { run_check(check); });
     run_check(check);
     return ToolResult{json{{"target", target},

@@ -43,7 +43,8 @@ set(parity_cua_sources parity/cua_tools.cpp parity/cua_input.cpp parity/cua_clip
     parity/cua_observe.cpp parity/cua_recording.cpp)
 set(parity_locate_sources parity/locate_tools.cpp parity/paste_tools.cpp parity/image_file.cpp)
 add_library(parity_tools STATIC
-    parity/session.cpp parity/errors.cpp parity/display.cpp parity/capture_tools.cpp
+    action_notice.cpp
+    parity/session.cpp parity/argument_redaction.cpp parity/errors.cpp parity/display.cpp parity/capture_tools.cpp
     parity/png_encoder_wic.cpp parity/pointer_tools.cpp parity/keyboard_tools.cpp
     parity/status_tools.cpp parity/change_tools.cpp parity/batch_tools.cpp
     parity/screensaver_tools.cpp
@@ -59,7 +60,7 @@ target_compile_options(parity_tools PRIVATE -Wall -Wextra -Wpedantic -Wno-restri
 target_include_directories(parity_tools PUBLIC parity "${CMAKE_CURRENT_BINARY_DIR}/deps"
     "${CMAKE_CURRENT_BINARY_DIR}")
 
-add_executable(cppautogui-control main.cpp catalog.cpp visual_session.cpp)
+add_executable(cppautogui-control main.cpp activity_log.cpp catalog.cpp visual_session.cpp)
 target_link_libraries(cppautogui-control PRIVATE visual_capture parity_tools)
 target_compile_options(cppautogui-control PRIVATE -Wall -Wextra -Wpedantic)
 target_link_options(cppautogui-control PRIVATE -static -s)
@@ -99,15 +100,20 @@ if(BUILD_TESTING)
         target_link_options(parity_${name}_test PRIVATE -static)
         add_test(NAME parity_${name} COMMAND parity_${name}_test)
     endfunction()
-    add_parity_module_test(window ${parity_window_sources} parity/display.cpp)
+    add_parity_module_test(window ${parity_window_sources} parity/display.cpp action_notice.cpp)
     add_parity_module_test(ui ${parity_ui_sources} parity/errors.cpp)
     add_parity_module_test(locate ${parity_locate_sources} parity/display.cpp)
     find_package(Python3 REQUIRED COMPONENTS Interpreter)
     add_test(NAME parity_mcp COMMAND "${Python3_EXECUTABLE}" "${sdk_root}/tests/parity_mcp_smoke.py"
         $<TARGET_FILE:cppautogui-control>)
+    set_tests_properties(parity_mcp PROPERTIES ENVIRONMENT "AUTOGUI_OVERLAY=0;AUTOGUI_ACTION_LOG=0")
     add_test(NAME parity_catalog COMMAND "${Python3_EXECUTABLE}"
         "${CMAKE_CURRENT_SOURCE_DIR}/parity/tests/test_parity_catalog.py")
     add_test(NAME tool_catalog COMMAND "${Python3_EXECUTABLE}" "${sdk_root}/tests/test_tool_catalog.py")
     add_test(NAME native_protocol COMMAND "${Python3_EXECUTABLE}" "${sdk_root}/tests/native_protocol_smoke.py"
+        $<TARGET_FILE:cppautogui-control>)
+    add_test(NAME screensaver_watchdog COMMAND "${Python3_EXECUTABLE}"
+        "${sdk_root}/tests/screensaver_watchdog_smoke.py" $<TARGET_FILE:cppautogui-control>)
+    add_test(NAME action_log COMMAND "${Python3_EXECUTABLE}" "${sdk_root}/tests/action_log_smoke.py"
         $<TARGET_FILE:cppautogui-control>)
 endif()

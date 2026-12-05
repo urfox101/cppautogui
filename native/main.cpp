@@ -1,5 +1,7 @@
+#include "activity_log.hpp"
 #include "capture.hpp"
 #include "catalog.hpp"
+#include "parity/screensaver_tools.hpp"
 #include "visual_session.hpp"
 
 #include <autogui/gui.hpp>
@@ -101,6 +103,9 @@ int serve() {
 
 int main(int argc, char** argv) {
     try {
+        if (argc == 5 && std::string_view(argv[1]) == parity::screensaver::pause_helper_command) {
+            return parity::screensaver::run_pause_helper(argv[2], argv[3], argv[4]);
+        }
         const std::string_view command = argc == 2 ? argv[1] : "";
         if (command == "--version") {
             std::cout << "cppautogui-control " << version << '\n';

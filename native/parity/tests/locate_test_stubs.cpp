@@ -18,6 +18,13 @@ Session::Session(autogui::AutoGui& gui, autogui::stop::StopLatch& stop, Clock cl
 
 Session::~Session() = default;
 
+void Session::activate(const autogui::Window& window, const Check& check) {
+    if (check) {
+        check();
+    }
+    window.activate();
+}
+
 std::chrono::steady_clock::time_point Session::now() const {
     return clock_ ? clock_() : std::chrono::steady_clock::now();
 }

@@ -91,6 +91,9 @@ bool paste_through_clipboard(std::string_view text, bool restore, const Clipboar
     if (restore) {
         previous = clipboard.get_text();
     }
+    if (steps.before_clipboard) {
+        steps.before_clipboard();
+    }
     clipboard.set_text(text);
     // Errors up to here mean nothing was pasted. From the chord on the text
     // may already have reached the target, so no error is returned for the
@@ -144,8 +147,7 @@ ToolResult call_paste(Session& session, const std::string& name, const json& arg
     const std::size_t count = validate_paste_text(a.text);
     const bool restore = a.restore_clipboard.value_or(true);
     const autogui::Window window = session.target(a.target);
-    cancel();
-    window.activate();
+    session.activate(window, cancel);
     cancel();
     ensure_active(window);
     const ClipboardOps clipboard = system_clipboard();
@@ -154,8 +156,16 @@ ToolResult call_paste(Session& session, const std::string& name, const json& arg
     const bool had_text = restore && clipboard.get_text().has_value();
     autogui::AutoGui& gui = session.gui();
     PasteSteps steps;
-    steps.before_action = [&gui] { gui.check_safety(); };
-    steps.send_paste_chord = [&gui] { gui.hotkey({"ctrl", "v"}); };
+    steps.before_action = [&] {
+        cancel();
+        gui.check_safety();
+    };
+    steps.before_clipboard = steps.before_action;
+    steps.send_paste_chord = [&] {
+        ensure_active(window);
+        cancel();
+        gui.hotkey({"ctrl", "v"});
+    };
     steps.settle = [] { std::this_thread::sleep_for(kPasteSettle); };
     steps.after_write = [&gui] { gui.check_safety(); };
     const bool restored = paste_through_clipboard(a.text, restore, clipboard, steps);

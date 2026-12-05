@@ -372,6 +372,23 @@ void drag_path_event_order_and_limits() {
     check(gui.settings().pause == milliseconds{0}, "pause restored");
 }
 
+void drag_path_releases_button_after_stop() {
+    Fixture f;
+    const auto result = outcome([&] {
+        parity::gui_drag_path(f.gui, {{10, 10}, {50, 10}}, milliseconds{0}, MouseButton::Left,
+                              [&] {
+                                  if (f.fake->events().size() == 2) {
+                                      f.stop.trip();
+                                  }
+                                  f.stop.check();
+                              });
+    });
+    check(result == "stopped", "drag path observed the connection stop");
+    check(f.fake->events() == std::vector<std::string>{"move 10,10", "button Left down",
+                                                     "button Left up"},
+          "an interrupted drag releases its button without moving to the next point");
+}
+
 void drag_path_releases_button_when_failsafe_trips_mid_path() {
     autogui::FakeBackend* fake{};
     autogui::AutoGui gui(make_fake(fake, 200, 100));
@@ -1114,6 +1131,7 @@ int main() {
     sliced_sleep_polls_every_slice_and_stops_on_error();
     unicode_batches_and_stop_on_cancel_or_focus_error();
     drag_path_event_order_and_limits();
+    drag_path_releases_button_after_stop();
     drag_path_releases_button_when_failsafe_trips_mid_path();
     png_result_is_lossless();
     max_width_downscales_only_wider_frames_and_rejects_bad_values();

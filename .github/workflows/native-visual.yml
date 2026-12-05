@@ -50,6 +50,13 @@ jobs:
         run: python tests/visual_mcp_smoke.py dist/visual-native/cppautogui-control.exe --pointer
       - name: Verify the rsautogui tool contract in the runner desktop
         run: python tests/parity_mcp_smoke.py dist/visual-native/cppautogui-control.exe --pointer
+      - name: Verify the notice and stop chord on the runner desktop
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          python tests/action_notice_smoke.py dist/visual-native/cppautogui-control.exe
+          python tests/desktop_safety_smoke.py dist/visual-native/cppautogui-control.exe
+      - name: Verify screensaver recovery after forced server exit
+        run: python tests/screensaver_watchdog_smoke.py dist/visual-native/cppautogui-control.exe --live
       - name: Install and uninstall the native Windows build
         run: |
           $setup = ./packaging/build-windows-installer.ps1 -Version 0.4.0 -DistributionRoot dist/visual-stage

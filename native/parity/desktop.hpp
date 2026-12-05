@@ -119,14 +119,16 @@ void validate(const Launch& launch);
 [[nodiscard]] bool local_drive_path(std::string_view path);
 [[nodiscard]] bool launch_allowed();
 // Starts the program (no shell, null stdio, not waited). Returns the pid.
-[[nodiscard]] std::uint32_t launch(const Launch& launch);
-[[nodiscard]] std::uint32_t launch_with(const Launch& launch, bool allowed);
+[[nodiscard]] std::uint32_t launch(const Launch& launch, const std::function<void()>& check = {});
+[[nodiscard]] std::uint32_t launch_with(const Launch& launch, bool allowed,
+                                      const std::function<void()>& check = {});
 
 // Port of commands/window.rs apply(): inspect, activate, minimize, maximize,
 // restore, hide, show, close, move, resize. `settings` supplies the stop key,
 // corner fail-safe and pause (as the Rust Window carries them).
 void apply_action(const autogui::Window& window, const autogui::WindowSettings& settings,
-                  std::string_view action, std::optional<std::pair<std::int32_t, std::int32_t>> pair);
+                  std::string_view action, std::optional<std::pair<std::int32_t, std::int32_t>> pair,
+                  const std::function<void()>& check = {});
 
 // Port of commands/display.rs move_window(): places the window inside
 // `bounds` (a display's rectangle). `validate_display` re-checks that the

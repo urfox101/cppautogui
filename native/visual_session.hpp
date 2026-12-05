@@ -1,6 +1,5 @@
 #pragma once
 
-#include <filesystem>
 #include <memory>
 #include <string>
 
@@ -8,7 +7,6 @@
 
 namespace cppautogui::native {
 
-[[nodiscard]] std::filesystem::path action_log_directory();
 
 class VisualSession {
   public:
