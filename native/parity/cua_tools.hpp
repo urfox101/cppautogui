@@ -5,7 +5,9 @@
 
 #include "session.hpp"
 
+#include <cstddef>
 #include <functional>
+#include <optional>
 #include <string>
 #include <string_view>
 
@@ -27,14 +29,19 @@ ToolResult call_cua(Session&, const std::string& name, const json& args, const C
 // Session::call hook around every tool call (top-level and `run` steps):
 // `dispatch` runs the tool; the call is appended to an active recording,
 // and once the stop chord is latched every held key and button is released.
+// `depth` overrides Session::depth() for calls that bypass Session::call
+// (the legacy route of VisualSession).
 ToolResult cua_around_call(Session&, const std::string& name, const json& arguments,
-                           const std::function<ToolResult()>& dispatch);
+                           const std::function<ToolResult()>& dispatch,
+                           std::optional<std::size_t> depth = std::nullopt);
 
 // Module entry points (one source file each).
 // cua_input.cpp: key_down, key_up, mouse_down, mouse_up, release_inputs
 ToolResult call_cua_input(Session&, const std::string& name, const json& args, const Check&);
 // Releases every key and button the session holds. Never throws; called by
-// the Session destructor and when the stop chord is seen.
+// the Session destructor and when the stop chord is seen. Limitation: after
+// the chord, held input is released when the next tool call (of any kind)
+// returns or the connection ends, not at the moment the chord is pressed.
 void cua_release_held_inputs(Session&) noexcept;
 // cua_clipboard.cpp: clipboard_read, clipboard_write
 ToolResult call_cua_clipboard(Session&, const std::string& name, const json& args, const Check&);
@@ -45,6 +52,10 @@ ToolResult call_cua_recording(Session&, const std::string& name, const json& arg
 // Runs `dispatch` and, while recording, appends the call (ok or failed) to
 // the trajectory. The recording tools themselves are not recorded.
 ToolResult cua_record_call(Session&, const std::string& name, const json& arguments,
-                           const std::function<ToolResult()>& dispatch);
+                           const std::function<ToolResult()>& dispatch,
+                           std::optional<std::size_t> depth = std::nullopt);
+// The legacy tool catalog (native/tools.json) used as the redaction fallback
+// for recorded arguments; `catalog` must outlive the Session.
+void cua_set_legacy_catalog(Session&, const json* catalog);
 
 } // namespace cppautogui::native::parity

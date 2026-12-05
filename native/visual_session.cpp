@@ -186,6 +186,7 @@ class VisualSession::Impl {
         : backend_(*backend), gui_(std::move(backend)), notice_(*backend_.stop),
           session_(gui_, *backend_.stop), parity_(gui_, backend_.stop) {
         backend_.stop->arm();
+        parity::cua_set_legacy_catalog(parity_, &tool_catalog());
     }
 
     json call(const std::string& name, const json& arguments) {
@@ -243,7 +244,8 @@ class VisualSession::Impl {
     // usable, a pointer attempt on one route consumes the other route's proof,
     // and any tool that can change focus, pixels or references clears both.
     void settle_proofs(const std::string& name, Route route) noexcept {
-        const bool pointer = requires_capture(name) || name == "drag_path";
+        const bool pointer = requires_capture(name) || name == "drag_path"
+            || name == "mouse_down" || name == "mouse_up";
         if (!pointer && preserves_proof(name)) return;
         if (route == Route::parity) {
             drop_legacy_proof(); // parity::Session::call applies the same rule to its own proof
@@ -261,8 +263,14 @@ class VisualSession::Impl {
         const auto route = route_of(name, arguments);
         settle_proofs(name, route);
         return with_activity(name, arguments, depth, [&] {
-            return route == Route::legacy ? dispatch(name, arguments, depth)
-                                          : dispatch_parity(name, arguments, depth);
+            if (route == Route::legacy) {
+                // Parity-route calls are recorded (and release held input
+                // after the stop chord) inside parity::Session::call.
+                return parity::cua_around_call(parity_, name, arguments,
+                                               [&] { return dispatch(name, arguments, depth); },
+                                               depth);
+            }
+            return dispatch_parity(name, arguments, depth);
         });
     }
 

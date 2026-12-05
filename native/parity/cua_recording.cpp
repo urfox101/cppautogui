@@ -11,6 +11,7 @@
 
 #include "cua_recording.hpp"
 
+#include "argument_redaction.hpp"
 #include "cua_clipboard.hpp"
 #include "cua_tools.hpp"
 #include "errors.hpp"
@@ -42,49 +43,17 @@ std::tm utc_parts(std::chrono::system_clock::time_point time) {
     return parts;
 }
 
-// Replaces `field` of an arguments object when present.
-void redact_field(json& args, std::string_view field) {
-    if (!args.is_object()) {
-        return;
-    }
-    const auto it = args.find(field);
-    if (it != args.end()) {
-        *it = redacted(*it);
-    }
-}
-
 } // namespace
 
-json redacted(const json& value) {
-    if (value.is_string()) {
-        return json{{"redacted", true},
-                    {"length", cua_clipboard::count_chars(value.get_ref<const std::string&>())}};
-    }
-    return json{{"redacted", true}};
-}
-
-json redact_arguments(std::string_view tool, const json& args) {
-    json out = args;
-    if (tool == "type_text" || tool == "paste_text" || tool == "clipboard_write") {
-        redact_field(out, "text");
-    } else if (tool == "ui_set_value") {
-        redact_field(out, "value");
-    } else if (tool == "run" && out.is_object()) {
-        const auto steps = out.find("steps");
-        if (steps != out.end() && steps->is_array()) {
-            for (auto& step : *steps) {
-                if (!step.is_object()) {
-                    continue;
-                }
-                const auto name = step.find("tool");
-                const auto step_args = step.find("arguments");
-                if (name != step.end() && name->is_string() && step_args != step.end()) {
-                    *step_args = redact_arguments(name->get_ref<const std::string&>(), *step_args);
-                }
-            }
+const json& recording_catalog() {
+    static const json catalog = [] {
+        json tools = Session::definitions();
+        for (const auto& tool : cua_definitions()) {
+            tools.push_back(tool);
         }
-    }
-    return out;
+        return tools;
+    }();
+    return catalog;
 }
 
 json trim_large(const json& value) {
@@ -125,8 +94,13 @@ json redact_result(std::string_view tool, const json& data) {
     json out = data;
     if (tool == "clipboard_read" && out.is_object()) {
         const auto text = out.find("text");
-        if (text != out.end() && !text->is_null()) {
-            *text = redacted(*text);
+        if (text != out.end() && text->is_string()) {
+            // The action log's "[n chars]" form (argument_redaction.cpp).
+            *text = "[" +
+                    std::to_string(cua_clipboard::count_chars(text->get_ref<const std::string&>())) +
+                    " chars]";
+        } else if (text != out.end() && !text->is_null()) {
+            *text = nullptr;
         }
     }
     return trim_large(out);
@@ -186,7 +160,7 @@ std::optional<std::vector<std::uint8_t>> decode_base64(std::string_view text) {
     return out;
 }
 
-json trajectory_line(const Entry& entry) {
+json trajectory_line(const Entry& entry, const json* fallback) {
     json line{
         {"seq", entry.seq},
         {"tool", entry.tool},
@@ -199,14 +173,15 @@ json trajectory_line(const Entry& entry) {
         line["error"] = json{{"code", entry.error_code.value_or("internal")},
                              {"message", entry.error_message.value_or("")}};
     }
-    line["arguments"] = redact_arguments(entry.tool, entry.arguments);
+    line["arguments"] =
+        redact_tool_arguments(entry.tool, entry.arguments, recording_catalog(), fallback);
     line["result"] = entry.result.is_null() ? json(nullptr) : redact_result(entry.tool, entry.result);
     line["image"] = entry.image ? json(*entry.image) : json(nullptr);
     return line;
 }
 
-std::string trajectory_text(const Entry& entry) {
-    return trajectory_line(entry).dump(-1, ' ', false, json::error_handler_t::replace) + "\n";
+std::string trajectory_text(const Entry& entry, const json* fallback) {
+    return trajectory_line(entry, fallback).dump(-1, ' ', false, json::error_handler_t::replace) + "\n";
 }
 
 } // namespace cua_recording
@@ -232,6 +207,17 @@ struct RecordingState {
     std::optional<std::string> write_error{};
     File trajectory{};
 };
+
+// The legacy catalog (native/tools.json) used to redact legacy-route calls.
+struct RecordingFallback {
+    const json* catalog{nullptr};
+};
+
+const json* fallback_catalog(Session& session) {
+    return session.modules().has("recording_fallback")
+               ? session.modules().get<RecordingFallback>("recording_fallback").catalog
+               : nullptr;
+}
 
 RecordingState& recording_state(Session& session) {
     return session.modules().get<RecordingState>("recording");
@@ -342,7 +328,8 @@ bool is_recording_tool(std::string_view name) noexcept {
 
 // Appends one entry; failures are kept for recording_status, never thrown:
 // the recorded call has already taken effect.
-void append(RecordingState& state, Entry entry, const std::optional<std::string>& png) noexcept {
+void append(RecordingState& state, Entry entry, const std::optional<std::string>& png,
+            const json* fallback) noexcept {
     try {
         entry.seq = ++state.steps;
         if (png && state.images) {
@@ -357,7 +344,7 @@ void append(RecordingState& state, Entry entry, const std::optional<std::string>
                 state.write_error = "could not save image " + name;
             }
         }
-        const std::string line = trajectory_text(entry);
+        const std::string line = trajectory_text(entry, fallback);
         if (!state.trajectory ||
             std::fwrite(line.data(), 1, line.size(), state.trajectory.get()) != line.size() ||
             std::fflush(state.trajectory.get()) != 0) {
@@ -385,15 +372,20 @@ ToolResult call_cua_recording(Session& session, const std::string& name, const j
     throw Error(ErrorCode::InvalidArgument, "unknown tool");
 }
 
+void cua_set_legacy_catalog(Session& session, const json* catalog) {
+    session.modules().get<RecordingFallback>("recording_fallback").catalog = catalog;
+}
+
 ToolResult cua_record_call(Session& session, const std::string& name, const json& arguments,
-                           const std::function<ToolResult()>& dispatch) {
+                           const std::function<ToolResult()>& dispatch,
+                           std::optional<std::size_t> depth) {
     if (is_recording_tool(name) || !session.modules().has("recording") ||
         !recording_state(session).active) {
         return dispatch();
     }
     Entry entry;
     entry.tool = name;
-    entry.depth = session.depth();
+    entry.depth = depth.value_or(session.depth());
     entry.started = std::chrono::system_clock::now();
     entry.arguments = arguments;
     const auto begin = std::chrono::steady_clock::now();
@@ -416,7 +408,7 @@ ToolResult cua_record_call(Session& session, const std::string& name, const json
         }
         // The session may have stopped recording during the call.
         if (auto& state = recording_state(session); state.active) {
-            append(state, std::move(entry), std::nullopt);
+            append(state, std::move(entry), std::nullopt, fallback_catalog(session));
         }
         throw;
     }
@@ -434,7 +426,7 @@ ToolResult cua_record_call(Session& session, const std::string& name, const json
     }
     entry.result = result.data;
     if (auto& state = recording_state(session); state.active) {
-        append(state, std::move(entry), result.png_base64);
+        append(state, std::move(entry), result.png_base64, fallback_catalog(session));
     }
     return result;
 }
