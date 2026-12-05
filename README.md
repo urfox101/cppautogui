@@ -1,12 +1,12 @@
-# cppautogui 0.4.0
+# cppautogui 0.5.0
 
 A C++20 desktop automation CLI and binary SDK based on [rsautogui](https://github.com/urtiger101-tw/rsautogui). The Windows CLI provides a native Win32 backend for mouse, keyboard and screen operations. The Linux build provides a simulated desktop through FakeBackend. Both packages include a local MCP server that communicates over standard input and output.
 
-**Free for personal, non-commercial use. Commercial use requires a separate paid license.** See the [license](https://github.com/urfox101/cppautogui/blob/v0.4.0/LICENSE.txt). [Request commercial terms](https://github.com/urfox101/cppautogui/issues/new). Issues are public, so omit private business details from your initial inquiry.
+**Free for personal, non-commercial use. Commercial use requires a separate paid license.** See the [license](https://github.com/urfox101/cppautogui/blob/v0.5.0/LICENSE.txt). [Request commercial terms](https://github.com/urfox101/cppautogui/issues/new). Issues are public, so omit private business details from your initial inquiry.
 
 ## Install
 
-Download the [Windows x64 installer](https://github.com/urfox101/cppautogui/releases/download/v0.4.0/cppautogui-v0.4.0-windows-x86_64-setup.exe) and run it under your Windows account. Setup displays the license and installs into `%LOCALAPPDATA%\Programs\cppautogui` by default. Open **cppautogui command-line help** from the Start menu to use the CLI. In PowerShell, you can also use its full path:
+Download the [Windows x64 installer](https://github.com/urfox101/cppautogui/releases/download/v0.5.0/cppautogui-v0.5.0-windows-x86_64-setup.exe) and run it under your Windows account. Setup displays the license and installs into `%LOCALAPPDATA%\Programs\cppautogui` by default. Open **cppautogui command-line help** from the Start menu to use the CLI. In PowerShell, you can also use its full path:
 
 ```powershell
 $cli = "$env:LOCALAPPDATA\Programs\cppautogui\bin\cppautogui-control.exe"
@@ -16,22 +16,22 @@ $cli = "$env:LOCALAPPDATA\Programs\cppautogui\bin\cppautogui-control.exe"
 
 To configure an MCP client, use the absolute path to the CLI as the command and pass the single argument `mcp`. The server uses stdio. To uninstall, open **Settings → Apps → Installed apps → cppautogui → Uninstall**.
 
-For portable use, download the [Windows and Linux SDK ZIP](https://github.com/urfox101/cppautogui/releases/download/v0.4.0/cppautogui-v0.4.0-sdk.zip). The [release checksums](https://github.com/urfox101/cppautogui/releases/download/v0.4.0/SHA256SUMS.txt) cover both downloads. On Windows, use `Get-FileHash -Algorithm SHA256 <file>` to compare a download. On Linux, extract the ZIP and run:
+For portable use, download the [Windows and Linux SDK ZIP](https://github.com/urfox101/cppautogui/releases/download/v0.5.0/cppautogui-v0.5.0-sdk.zip). The [release checksums](https://github.com/urfox101/cppautogui/releases/download/v0.5.0/SHA256SUMS.txt) cover both downloads. On Windows, use `Get-FileHash -Algorithm SHA256 <file>` to compare a download. On Linux, extract the ZIP and run:
 
 ```sh
-cd cppautogui-v0.4.0
+cd cppautogui-v0.5.0
 sha256sum -c SHA256SUMS.txt
 ./linux-x86_64/cppautogui-control --version
 ./linux-x86_64/cppautogui-control doctor
 ```
 
-The Linux files are the 0.3.2 build, so that CLI reports 0.3.2 and offers the original 13 tools on its simulated desktop. The Windows CLI is 0.4.0.
+The Linux files are the 0.3.2 build, so that CLI reports 0.3.2 and offers the original 13 tools on its simulated desktop. The Windows CLI is 0.5.0.
 
 ## C++ SDK
 
 The portable archive contains 20 public headers under `include/autogui` and a static `libautogui.a` for each platform. The installer places Windows binaries in `bin`, the archive in `lib`, and headers in `include`. The Windows library was compiled with GCC 12 POSIX (MinGW-w64). The Linux CLI requires x86-64, glibc 2.34 or later and libstdc++ providing GLIBCXX_3.4.29.
 
-The [C++ example](https://github.com/urfox101/cppautogui/blob/v0.4.0/tests/sdk_consumer.cpp) exercises the simulated backend without interacting with your desktop. The Linux static archive contains GCC 12 LTO bytecode. Install g++-12 for the SDK example. GCC 13 fails at link time with an incompatible LTO version. From the repository root:
+The [C++ example](https://github.com/urfox101/cppautogui/blob/v0.5.0/tests/sdk_consumer.cpp) exercises the simulated backend without interacting with your desktop. The Linux static archive contains GCC 12 LTO bytecode. Install g++-12 for the SDK example. GCC 13 fails at link time with an incompatible LTO version. From the repository root:
 
 ```sh
 g++-12 -std=c++20 -I include tests/sdk_consumer.cpp linux-x86_64/libautogui.a -pthread -o sdk-consumer
@@ -53,7 +53,7 @@ cmake -S native -B dist/visual-native -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAK
 cmake --build dist/visual-native
 ctest --test-dir dist/visual-native --output-on-failure
 cmake --install dist/visual-native --prefix dist/visual-stage
-.\packaging\build-windows-installer.ps1 -Version 0.4.0 -DistributionRoot dist/visual-stage
+.\packaging\build-windows-installer.ps1 -Version 0.5.0 -DistributionRoot dist/visual-stage
 ```
 
 The first configuration downloads the checksum-pinned nlohmann/json 3.12.0 header. For an offline build, place the upstream release's `json.hpp` at `dist/visual-native/deps/nlohmann/json.hpp` before configuring. On an interactive Windows desktop, `python tests/visual_mcp_smoke.py dist/visual-native/cppautogui-control.exe` validates actual pixels using a temporary test window. Add `--pointer` to test pointer routing in that window with the mouse idle. Run the development CLI directly with `dist\visual-native\cppautogui-control.exe mcp`, or install the resulting per-user setup. The static libraries, headers and Linux files are unchanged from 0.3.2.
@@ -137,4 +137,4 @@ The `windows-x86_64` and `linux-x86_64` folders of this repository hold the v0.3
 
 The setup executable is written to `dist`. Use `-CompilerPath` to select ISCC.exe and `-OutputDirectory` to change the destination. The installer uses the SDK files shipped in this repository. The matching C++ implementation and its original CMake/CTest suite are unavailable in this distribution.
 
-[Release notes](https://github.com/urfox101/cppautogui/blob/v0.4.0/docs/releases/v0.4.0.md) · [Third-party notices](https://github.com/urfox101/cppautogui/blob/v0.4.0/THIRD-PARTY-NOTICES.txt)
+[Release notes](https://github.com/urfox101/cppautogui/blob/v0.5.0/docs/releases/v0.5.0.md) · [Third-party notices](https://github.com/urfox101/cppautogui/blob/v0.5.0/THIRD-PARTY-NOTICES.txt)
