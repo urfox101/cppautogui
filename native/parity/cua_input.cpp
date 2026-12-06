@@ -171,6 +171,28 @@ nlohmann::json HeldInputs::held_json() const {
     return nlohmann::json{{"held_keys", keys_}, {"held_buttons", button_names()}};
 }
 
+void HeldInputLedger::set_release_ops(InputOps ops) {
+    const std::lock_guard<std::mutex> lock(mutex_);
+    release_ops_ = std::move(ops);
+}
+
+HeldInputs::Released HeldInputLedger::release_all(const InputOps& fallback) noexcept {
+    const std::lock_guard<std::mutex> lock(mutex_);
+    if (held_.empty()) {
+        return {};
+    }
+    return held_.release_all(release_ops_ ? *release_ops_ : fallback);
+}
+
+std::array<bool, 3> HeldInputLedger::button_mask() noexcept {
+    const std::lock_guard<std::mutex> lock(mutex_);
+    std::array<bool, 3> mask{};
+    for (const auto button : {MouseButton::Left, MouseButton::Right, MouseButton::Middle}) {
+        mask[static_cast<std::size_t>(button)] = held_.holds(button);
+    }
+    return mask;
+}
+
 } // namespace cua_input
 
 namespace {
@@ -181,11 +203,15 @@ using autogui::MouseButton;
 using cua_input::HeldInputs;
 using cua_input::InputOps;
 
-struct InputState {
-    HeldInputs held;
-};
+using cua_input::HeldInputLedger;
 
-InputState& input_state(Session& session) { return session.modules().get<InputState>("input"); }
+// A new hold is refused once the stop chord latched. Checked under the
+// ledger mutex, so the stop watcher either sees the hold or it never starts.
+void refuse_after_stop(const Session& session) {
+    if (session.stopped()) {
+        throw Error(ErrorCode::Stopped, "stopped by emergency stop chord (Ctrl+Alt+F12)");
+    }
+}
 
 // Releases a button with SendInput, bypassing the SDK's stop/fail-safe gate.
 void send_button_up(MouseButton button) {
@@ -289,61 +315,78 @@ ToolResult key_down(Session& session, const json& args, const Check& check) {
     const Args a(args, {"key", "target"}, "struct KeyDown");
     const auto key = a.string("key");
     const auto target = a.string("target");
-    auto& held = input_state(session).held;
-    const auto canonical = held.check_hold(key);
+    auto& ledger = session.held_inputs();
+    const auto canonical = ledger.with([&](HeldInputs& held) { return held.check_hold(key); });
     const autogui::Window window = session.target(target);
-    check();
-    window.activate();
+    // The shared activation path gets past the foreground lock, as for
+    // hotkey and type_text; Window::activate alone can be refused.
+    session.activate(window, check);
     check();
     active(window);
-    held.press_key(canonical, session_ops(session));
-    return ToolResult{with_held(json{{"key", canonical},
-                                     {"pressed", true},
-                                     {"note", "key held; release it with key_up or release_inputs"}},
-                                held)};
+    return ToolResult{ledger.with([&](HeldInputs& held) {
+        // Checked again: the stop watcher may have run since validation.
+        (void)held.check_hold(canonical);
+        refuse_after_stop(session);
+        held.press_key(canonical, session_ops(session));
+        return with_held(json{{"key", canonical},
+                              {"pressed", true},
+                              {"note", "key held; release it with key_up or release_inputs"}},
+                         held);
+    })};
 }
 
 ToolResult key_up(Session& session, const json& args) {
     const Args a(args, {"key"}, "struct KeyUp");
     const auto key = a.string("key");
-    auto& held = input_state(session).held;
-    const auto canonical = held.check_release(key);
-    held.release_key(canonical, session_ops(session));
-    return ToolResult{with_held(json{{"key", canonical}, {"released", true}}, held)};
+    return ToolResult{session.held_inputs().with([&](HeldInputs& held) {
+        const auto canonical = held.check_release(key);
+        held.release_key(canonical, session_ops(session));
+        return with_held(json{{"key", canonical}, {"released", true}}, held);
+    })};
 }
 
 ToolResult mouse_button(Session& session, bool down, const json& args, const Check& check) {
     const auto call = button_call(args);
-    auto& held = input_state(session).held;
-    if (down) {
-        held.check_press(call.button);
-    } else {
-        held.check_unpress(call.button);
-    }
+    auto& ledger = session.held_inputs();
+    const auto validate = [&](const HeldInputs& held) {
+        if (down) {
+            held.check_press(call.button);
+        } else {
+            held.check_unpress(call.button);
+        }
+    };
+    ledger.with(validate);
     json detail = move_first(session, call, check);
     detail["button"] = button_name(call.button);
     if (down) {
         check();
-        held.press_button(call.button, session_ops(session));
-        detail["pressed"] = true;
-        detail["note"] = "button held; release it with mouse_up or release_inputs";
-    } else {
-        held.release_button(call.button, session_ops(session));
-        detail["released"] = true;
     }
-    return ToolResult{with_held(std::move(detail), held)};
+    return ToolResult{ledger.with([&](HeldInputs& held) {
+        validate(held);
+        if (down) {
+            refuse_after_stop(session);
+            held.press_button(call.button, session_ops(session));
+            detail["pressed"] = true;
+            detail["note"] = "button held; release it with mouse_up or release_inputs";
+        } else {
+            held.release_button(call.button, session_ops(session));
+            detail["released"] = true;
+        }
+        return with_held(std::move(detail), held);
+    })};
 }
 
 ToolResult release_inputs(Session& session, const json& args) {
     const Args a(args, {}, "struct Empty");
-    auto& held = input_state(session).held;
-    const auto released = held.release_all(session_ops(session));
-    if (!held.empty()) {
-        throw Error(ErrorCode::Input,
-                    "some held inputs could not be released; call release_inputs again");
-    }
-    return ToolResult{with_held(
-        json{{"released_keys", released.keys}, {"released_buttons", released.buttons}}, held)};
+    return ToolResult{session.held_inputs().with([&](HeldInputs& held) {
+        const auto released = held.release_all(session_ops(session));
+        if (!held.empty()) {
+            throw Error(ErrorCode::Input,
+                        "some held inputs could not be released; call release_inputs again");
+        }
+        return with_held(
+            json{{"released_keys", released.keys}, {"released_buttons", released.buttons}}, held);
+    })};
 }
 
 } // namespace
@@ -367,32 +410,24 @@ ToolResult call_cua_input(Session& session, const std::string& name, const json&
 }
 
 std::array<bool, 3> cua_held_button_mask(Session& session) noexcept {
-    std::array<bool, 3> mask{};
-    try {
-        if (session.modules().has("input")) {
-            const auto& held = input_state(session).held;
-            for (const auto button : {MouseButton::Left, MouseButton::Right, MouseButton::Middle}) {
-                mask[static_cast<std::size_t>(button)] = held.holds(button);
-            }
-        }
-    } catch (...) {
-        // An unknown ledger holds nothing.
-    }
-    return mask;
+    return session.held_inputs().button_mask();
 }
 
 void cua_release_held_inputs(Session& session) noexcept {
     try {
-        if (!session.modules().has("input")) {
-            return;
-        }
-        auto& held = input_state(session).held;
-        if (!held.empty()) {
-            (void)held.release_all(session_ops(session));
-        }
+        // Only the ledger and a reference to the GUI are touched here, so the
+        // stop watcher may call this while the stdio thread runs a tool.
+        (void)session.held_inputs().release_all(session_ops(session));
     } catch (...) {
-        // Called from ~Session and the stop path; nothing can be reported.
+        // Called from ~Session and the stop paths; nothing can be reported.
     }
+}
+
+void cua_set_release_backend(Session& session, autogui::Backend& backend) {
+    InputOps ops;
+    ops.release_key = [&backend](const std::string& key) { backend.key(key, false); };
+    ops.release_button = [&backend](MouseButton button) { backend.button(button, false); };
+    session.held_inputs().set_release_ops(std::move(ops));
 }
 
 } // namespace cppautogui::native::parity

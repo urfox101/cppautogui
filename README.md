@@ -120,7 +120,7 @@ Inspired by the cua-driver tool set of [trycua/cua](https://github.com/trycua/cu
 | `stop_recording` | Stops the trajectory and returns its folder and step count. | Yes | Yes |
 | `recording_status` | Reports whether a trajectory is being recorded, its folder and step count. | Yes | Yes |
 
-- Held keys and buttons are released by `key_up`, `mouse_up`, `release_inputs`, the stop chord and the end of the connection. At most 8 keys stay held at once.
+- Held keys and buttons are released by `key_up`, `mouse_up`, `release_inputs`, the stop chord and the end of the connection. The stop chord releases them as soon as it is pressed, without another tool call and even while a read-only call such as `wait_change` is still running. At most 8 keys stay held at once.
 - Clipboard text and typed text never appear in the action log or in a recording.
 - `zoom` reads the stored frame of the latest capture and takes no new screenshot, so its `capture_id` stays usable.
 - A recording goes to `%LOCALAPPDATA%\AutoGui\recordings\<UTC time>` unless `start_recording` gets a `directory`. The folder holds `trajectory.jsonl`, one line per call, and the PNG images returned by those calls.

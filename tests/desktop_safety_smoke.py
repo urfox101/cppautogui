@@ -74,6 +74,13 @@ def emergency_stop(user):
         require(send(keys[::-1], 2) == len(keys), "could not release the fixture's stop chord")
 
 
+def release_key(user, vk):
+    event = (Input * 1)()
+    event[0].kind = 1  # INPUT_KEYBOARD
+    event[0].data.key = KeyInput(vk, 0, 2, 0, 0)  # KEYEVENTF_KEYUP
+    user.SendInput(1, event, ctypes.sizeof(Input))
+
+
 def run(executable):
     user = native_api()
     user.GetForegroundWindow.restype = wintypes.HWND
@@ -112,7 +119,21 @@ def run(executable):
                     actual = result["structuredContent"]["code"]
                     require(actual == code, f"reserved chord returned {actual!r}, expected {code!r}")
                 require(user.GetForegroundWindow() == first["hwnd"], "test window lost foreground")
+                # A held key must be released by the stop chord itself, with no
+                # further MCP call (the server's stop watcher thread).
+                user.GetAsyncKeyState.argtypes = (ctypes.c_int,)
+                user.GetAsyncKeyState.restype = ctypes.c_short
+                shift_down = lambda: bool(user.GetAsyncKeyState(0x10) & 0x8000)  # VK_SHIFT
+                held = client.call("key_down", target | {"key": "shift"})["structuredContent"]
+                require(held["held_keys"] == ["shift"] and shift_down(), "key_down did not hold shift")
                 emergency_stop(user)
+                deadline = time.monotonic() + 0.5
+                while shift_down() and time.monotonic() < deadline:
+                    time.sleep(0.01)
+                released = not shift_down()
+                if not released:
+                    release_key(user, 0x10)  # leave the runner usable
+                require(released, "the stop chord did not release the held shift within 500 ms")
                 for name, arguments in (
                     ("type_text", {"text": "fixture"}),
                     ("type_text", target | {"text": "fixture"}),
@@ -138,7 +159,7 @@ def run(executable):
             stop(app)
             app.stdout.close()
         user.SetCursorPos(*original)
-    print("foreground activation and both MCP stop paths: ok")
+    print("foreground activation, both MCP stop paths and stop-chord key release: ok")
 
 
 if __name__ == "__main__":

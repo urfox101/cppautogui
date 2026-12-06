@@ -9,6 +9,7 @@
 #include "parity/pointer_tools.hpp"
 #include "parity/session.hpp"
 #include "parity/stop_guard.hpp"
+#include "parity/stop_release_watcher.hpp"
 
 #include <autogui/mcp_session.hpp>
 
@@ -18,6 +19,7 @@
 #include <exception>
 #include <initializer_list>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -40,26 +42,32 @@ class CaptureBackend final : public autogui::Backend {
 
     ~CaptureBackend() override { release_mouse_buttons(); }
 
+    // Every input operation takes `input_mutex_` for its own duration only,
+    // so the stop watcher can release while a long read-only call runs on
+    // the stdio thread. Releases skip the stop check.
     [[nodiscard]] autogui::Point mouse_pos() const override { return backend_->mouse_pos(); }
     void move_mouse(autogui::Point point) override {
+        const std::lock_guard<std::mutex> lock(input_mutex_);
         parity::check_stop(*stop);
         backend_->move_mouse(point);
     }
     void button(autogui::MouseButton button, bool down) override {
-        if (down) parity::check_stop(*stop);
-        backend_->button(button, down);
-        mouse_down_[static_cast<std::size_t>(button)] = down;
+        const std::lock_guard<std::mutex> lock(input_mutex_);
+        button_unlocked(button, down);
     }
     void scroll(std::int32_t dy, std::int32_t dx) override {
+        const std::lock_guard<std::mutex> lock(input_mutex_);
         parity::check_stop(*stop);
         backend_->scroll(dy, dx);
     }
     void key(std::string_view name, bool down) override {
+        const std::lock_guard<std::mutex> lock(input_mutex_);
         if (down) parity::check_stop(*stop);
         backend_->key(name, down);
     }
     void text(std::string_view value) override {
         parity::type_chunks(value, [this](std::string_view chunk) {
+            const std::lock_guard<std::mutex> lock(input_mutex_);
             parity::check_stop(*stop);
             backend_->text(chunk);
         });
@@ -89,10 +97,11 @@ class CaptureBackend final : public autogui::Backend {
     void release_mouse_buttons() noexcept {
         constexpr std::array buttons{autogui::MouseButton::Left, autogui::MouseButton::Right,
                                      autogui::MouseButton::Middle};
+        const std::lock_guard<std::mutex> lock(input_mutex_);
         for (const auto id : buttons) {
             if (mouse_down_[static_cast<std::size_t>(id)]) {
                 try {
-                    button(id, false);
+                    button_unlocked(id, false);
                 } catch (...) {
                     // Keep the original action error. Shutdown can retry release.
                 }
@@ -101,17 +110,21 @@ class CaptureBackend final : public autogui::Backend {
     }
 
     using ButtonMask = std::array<bool, 3>;
-    [[nodiscard]] ButtonMask pressed_buttons() const noexcept { return mouse_down_; }
+    [[nodiscard]] ButtonMask pressed_buttons() const noexcept {
+        const std::lock_guard<std::mutex> lock(input_mutex_);
+        return mouse_down_;
+    }
     // Unwinds a failed call: releases buttons pressed since `entry`, except
     // the ones in `keep` (holds a client asked for with mouse_down).
     void release_buttons_pressed_since(const ButtonMask& entry, const ButtonMask& keep) noexcept {
         constexpr std::array buttons{autogui::MouseButton::Left, autogui::MouseButton::Right,
                                      autogui::MouseButton::Middle};
+        const std::lock_guard<std::mutex> lock(input_mutex_);
         for (const auto id : buttons) {
             const auto i = static_cast<std::size_t>(id);
             if (mouse_down_[i] && !entry[i] && !keep[i]) {
                 try {
-                    button(id, false);
+                    button_unlocked(id, false);
                 } catch (...) {
                     // Keep the original action error. Shutdown can retry release.
                 }
@@ -120,6 +133,14 @@ class CaptureBackend final : public autogui::Backend {
     }
 
   private:
+    // Caller holds input_mutex_.
+    void button_unlocked(autogui::MouseButton button, bool down) {
+        if (down) parity::check_stop(*stop);
+        backend_->button(button, down);
+        mouse_down_[static_cast<std::size_t>(button)] = down;
+    }
+
+    mutable std::mutex input_mutex_;
     std::array<bool, 3> mouse_down_{};
     std::unique_ptr<autogui::Backend> backend_ = autogui::make_default_backend();
 };
@@ -207,6 +228,15 @@ class VisualSession::Impl {
           session_(gui_, *backend_.stop), parity_(gui_, backend_.stop) {
         backend_.stop->arm();
         parity::cua_set_legacy_catalog(parity_, &tool_catalog());
+        parity::cua_set_release_backend(parity_, backend_);
+        // Started last, after everything it touches exists. It shares only
+        // the held-input ledger and the backend's per-operation lock with the
+        // stdio thread, so a long read-only call cannot delay the release.
+        stop_watcher_.emplace([stop = backend_.stop] { return stop->tripped(); },
+                              [this]() noexcept {
+                                  parity::cua_release_held_inputs(parity_);
+                                  backend_.release_mouse_buttons();
+                              });
     }
 
     json call(const std::string& name, const json& arguments) {
@@ -543,6 +573,8 @@ class VisualSession::Impl {
     autogui::McpSession session_;
     std::optional<ImageProof> image_proof_;
     parity::Session parity_;
+    // Last member: destroyed (stopped and joined) before everything above.
+    std::optional<parity::StopReleaseWatcher> stop_watcher_;
 };
 
 VisualSession::VisualSession() : impl_(std::make_unique<Impl>(std::make_unique<CaptureBackend>())) {}

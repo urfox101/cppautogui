@@ -5,6 +5,7 @@
 #include "batch_tools.hpp"
 #include "capture_tools.hpp"
 #include "change_tools.hpp"
+#include "cua_input.hpp"
 #include "cua_tools.hpp"
 #include "desktop.hpp"
 #include "errors.hpp"
@@ -131,7 +132,8 @@ autogui::Point CaptureProof::point(const std::optional<std::string>& want_target
 }
 
 Session::Session(autogui::AutoGui& gui, autogui::stop::StopLatch& stop, Clock clock)
-    : gui_(gui), stop_(stop), clock_(std::move(clock)), modules_(std::make_unique<ModuleState>()) {}
+    : gui_(gui), stop_(stop), clock_(std::move(clock)), modules_(std::make_unique<ModuleState>()),
+      held_inputs_(std::make_shared<cua_input::HeldInputLedger>()) {}
 
 Session::Session(autogui::AutoGui& gui, std::shared_ptr<autogui::stop::StopLatch> stop, Clock clock)
     : Session(gui, *stop, std::move(clock)) {

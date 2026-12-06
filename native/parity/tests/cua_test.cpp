@@ -11,6 +11,7 @@
 #include "errors.hpp"
 #include "pointer_tools.hpp"
 #include "session.hpp"
+#include "stop_release_watcher.hpp"
 
 #include <autogui/backend.hpp>
 #include <autogui/error.hpp>
@@ -21,6 +22,9 @@
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <map>
+#include <thread>
+#include <atomic>
 #include <memory>
 #include <mutex>
 #include <sstream>
@@ -568,6 +572,173 @@ void recording_session() {
     std::filesystem::remove_all(dir);
 }
 
+// ---- held-input ledger and stop watcher (threads) ---------------------------
+
+// Every key's events must alternate down/up, starting with down: no lost and
+// no double release.
+bool alternates(const std::vector<std::string>& events) {
+    std::map<std::string, bool> down;
+    for (const auto& event : events) {
+        const auto space = event.find(' ');
+        const auto kind = event.substr(0, space);
+        const auto key = event.substr(space + 1);
+        if (kind == "down") {
+            if (down[key]) return false;
+            down[key] = true;
+        } else {
+            if (!down[key]) return false;
+            down[key] = false;
+        }
+    }
+    for (const auto& [key, held] : down) {
+        if (held) return false;
+    }
+    return true;
+}
+
+void ledger_threads_press_and_release() {
+    cua_input::HeldInputLedger ledger;
+    FakeOps fake; // only used under the ledger mutex
+    const auto worker = [&](const std::string& key) {
+        for (int i = 0; i < 2000; ++i) {
+            ledger.with([&](cua_input::HeldInputs& held) {
+                held.press_key(held.check_hold(key), fake.ops());
+            });
+            ledger.with([&](cua_input::HeldInputs& held) {
+                held.release_key(held.check_release(key), fake.ops());
+            });
+        }
+    };
+    std::thread a(worker, "a");
+    std::thread b(worker, "b");
+    a.join();
+    b.join();
+    CHECK(fake.events.size() == 8000U);
+    CHECK(alternates(fake.events));
+    CHECK(ledger.with([](cua_input::HeldInputs& held) { return held.empty(); }));
+}
+
+void ledger_release_all_races_press() {
+    cua_input::HeldInputLedger ledger;
+    FakeOps fake;
+    std::atomic<bool> done{false};
+    std::thread presser([&] {
+        for (int i = 0; i < 3000; ++i) {
+            ledger.with([&](cua_input::HeldInputs& held) {
+                if (held.keys().empty()) {
+                    held.press_key("shift", fake.ops());
+                }
+                if (!held.holds(MouseButton::Left)) {
+                    held.press_button(MouseButton::Left, fake.ops());
+                }
+            });
+        }
+        done = true;
+    });
+    std::thread releaser([&] {
+        while (!done) {
+            (void)ledger.release_all(fake.ops());
+        }
+    });
+    presser.join();
+    releaser.join();
+    (void)ledger.release_all(fake.ops());
+    CHECK(ledger.with([](cua_input::HeldInputs& held) { return held.empty(); }));
+    CHECK(alternates(fake.events));
+    // A second release with nothing held does nothing (idempotent backstop).
+    const auto count = fake.events.size();
+    (void)ledger.release_all(fake.ops());
+    CHECK(fake.events.size() == count);
+    CHECK(ledger.button_mask() == (std::array<bool, 3>{}));
+}
+
+void watcher_fires_once_and_stops_promptly() {
+    using clock = std::chrono::steady_clock;
+    std::atomic<bool> tripped{false};
+    std::atomic<int> releases{0};
+    std::atomic<clock::rep> released_at{0};
+    {
+        StopReleaseWatcher watcher([&] { return tripped.load(); },
+                                   [&] {
+                                       released_at = clock::now().time_since_epoch().count();
+                                       ++releases;
+                                   });
+        std::this_thread::sleep_for(std::chrono::milliseconds{60});
+        CHECK(!watcher.fired());
+        const auto trip = clock::now();
+        tripped = true;
+        while (!watcher.fired() && clock::now() - trip < std::chrono::seconds{2}) {
+            std::this_thread::sleep_for(std::chrono::milliseconds{1});
+        }
+        CHECK(watcher.fired());
+        const auto latency = clock::time_point(clock::duration(released_at.load())) - trip;
+        CHECK(latency < std::chrono::milliseconds{100});
+        std::this_thread::sleep_for(std::chrono::milliseconds{80});
+    }
+    CHECK(releases == 1);
+
+    // Shutdown does not wait for the poll interval.
+    const auto start = clock::now();
+    {
+        StopReleaseWatcher idle([] { return false; }, [] {}, std::chrono::seconds{30});
+        std::this_thread::sleep_for(std::chrono::milliseconds{20});
+    }
+    CHECK(clock::now() - start < std::chrono::milliseconds{500});
+}
+
+// The regression the watcher exists for: a held button is released within
+// ~100 ms of the trip with no further tool call, while a long read-only call
+// (window_wait) is still running on the "stdio" thread.
+void watcher_releases_during_long_read_only_call() {
+    using clock = std::chrono::steady_clock;
+    auto log = std::make_shared<RecordingBackend::Log>();
+    auto owned = std::make_unique<RecordingBackend>(log);
+    RecordingBackend& backend = *owned;
+    autogui::AutoGui gui(std::move(owned), autogui::Settings::for_screen(1920, 1080));
+    autogui::stop::StopLatch stop;
+    Session session(gui, stop);
+    cua_set_release_backend(session, backend);
+    (void)session.call("mouse_down", json{{"button", "left"}});
+    CHECK(log->snapshot() == std::vector<std::string>{"button left down"});
+
+    StopReleaseWatcher watcher([&stop] { return stop.tripped(); },
+                               [&session]() noexcept { cua_release_held_inputs(session); });
+    std::atomic<bool> in_call{false};
+    std::atomic<bool> call_done{false};
+    std::thread stdio([&] {
+        in_call = true;
+        try {
+            (void)session.call("window_wait",
+                               json{{"title", "cppautogui-no-such-window-7f3a9c"}, {"state", "present"},
+                                    {"timeout", 2}});
+        } catch (...) {
+            // Times out; only its duration matters.
+        }
+        call_done = true;
+    });
+    while (!in_call) {
+        std::this_thread::yield();
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds{200});
+    const auto trip = clock::now();
+    stop.trip();
+    const auto released = [&] {
+        const auto events = log->snapshot();
+        return !events.empty() && events.back() == "button left up";
+    };
+    while (!released() && clock::now() - trip < std::chrono::seconds{3}) {
+        std::this_thread::sleep_for(std::chrono::milliseconds{1});
+    }
+    const auto latency = clock::now() - trip;
+    CHECK(released());
+    CHECK(latency < std::chrono::milliseconds{100});
+    CHECK(!call_done); // the read-only call was still in flight
+    stdio.join();
+    CHECK(session.call("release_inputs", json::object()).data.at("held_buttons") == json::array());
+    // Watcher and the next-call backstop released exactly once.
+    CHECK((log->snapshot() == std::vector<std::string>{"button left down", "button left up"}));
+}
+
 } // namespace
 
 int main() {
@@ -586,6 +757,10 @@ int main() {
     time_and_base64();
     jsonl_format();
     recording_session();
+    ledger_threads_press_and_release();
+    ledger_release_all_races_press();
+    watcher_fires_once_and_stops_promptly();
+    watcher_releases_during_long_read_only_call();
     if (failures != 0) {
         std::fprintf(stderr, "%d check(s) failed\n", failures);
         return 1;

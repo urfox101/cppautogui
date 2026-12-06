@@ -5,6 +5,8 @@
 
 #include "session.hpp"
 
+#include <autogui/backend.hpp>
+
 #include <cstddef>
 #include <functional>
 #include <optional>
@@ -39,11 +41,17 @@ ToolResult cua_around_call(Session&, const std::string& name, const json& argume
 // Module entry points (one source file each).
 // cua_input.cpp: key_down, key_up, mouse_down, mouse_up, release_inputs
 ToolResult call_cua_input(Session&, const std::string& name, const json& args, const Check&);
-// Releases every key and button the session holds. Never throws; called by
-// the Session destructor and when the stop chord is seen. Limitation: after
-// the chord, held input is released when the next tool call (of any kind)
-// returns or the connection ends, not at the moment the chord is pressed.
+// Releases every key and button the session holds. Never throws and is
+// idempotent. Called by the Session destructor, after any call that ends
+// with the stop chord latched (backstop), and by VisualSession's stop
+// watcher thread the moment the chord trips, even while a long read-only
+// call runs. Thread-safe: it touches only the held-input ledger and, through
+// the release operations set by cua_set_release_backend, the backend.
 void cua_release_held_inputs(Session&) noexcept;
+// Routes releases outside tool calls (stop watcher, backstop, shutdown)
+// straight to `backend` (key/button up), which must be thread-safe and
+// outlive the Session.
+void cua_set_release_backend(Session&, autogui::Backend& backend);
 // The buttons held by mouse_down, indexed by autogui::MouseButton. A failed
 // call must not release them; only the stop chord, mouse_up, release_inputs
 // and the end of the connection do.
