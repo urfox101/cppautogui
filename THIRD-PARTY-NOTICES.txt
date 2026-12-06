@@ -1,4 +1,4 @@
-cppautogui 0.5.0 — Third-party notices
+cppautogui 0.5.1 — Third-party notices
 =====================================
 
 cppautogui is a C++20 rewrite of rsautogui. Preserve the rsautogui
