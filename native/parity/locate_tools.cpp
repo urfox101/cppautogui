@@ -22,6 +22,7 @@
 #include <functional>
 #include <limits>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -616,6 +617,50 @@ class CorrelationSearch {
         std::vector<std::int32_t> prefix;
         std::vector<std::uint32_t> survivors;
     };
+    // Lends a Scratch from a process-wide cache and returns it on destruction,
+    // so the buffers outlive the call, which saves their allocation and first
+    // touch in the next search. Not thread_local: with MinGW's emutls the TLS
+    // block of an exiting thread can be freed before thread_local destructors
+    // run, which corrupted the heap whenever a searching thread exited.
+    class ScratchLease {
+      public:
+        ScratchLease() {
+            Cache& cache = instance();
+            {
+                const std::lock_guard<std::mutex> lock(cache.mutex);
+                if (!cache.idle.empty()) {
+                    scratch_ = std::move(cache.idle.back());
+                    cache.idle.pop_back();
+                }
+            }
+            if (!scratch_) {
+                scratch_ = std::make_unique<Scratch>();
+            }
+        }
+        ~ScratchLease() {
+            Cache& cache = instance();
+            try {
+                const std::lock_guard<std::mutex> lock(cache.mutex);
+                cache.idle.push_back(std::move(scratch_));
+            } catch (...) {
+                // Out of memory: the scratch is freed instead of cached.
+            }
+        }
+        ScratchLease(const ScratchLease&) = delete;
+        ScratchLease& operator=(const ScratchLease&) = delete;
+        [[nodiscard]] Scratch& get() noexcept { return *scratch_; }
+
+      private:
+        struct Cache {
+            std::mutex mutex;
+            std::vector<std::unique_ptr<Scratch>> idle;
+        };
+        static Cache& instance() {
+            static auto* cache = new Cache(); // intentionally never destroyed
+            return *cache;
+        }
+        std::unique_ptr<Scratch> scratch_;
+    };
     struct Shared {
         std::uint64_t budget;
         std::atomic<std::uint64_t> spent{0};
@@ -1144,9 +1189,8 @@ std::optional<std::vector<CorrelationSearch::Hit>> CorrelationSearch::run(
     std::vector<Hit> hits;
     std::exception_ptr failure;
     const auto drain = [&](bool poll) {
-        // Kept per thread: the buffers outlive the call, which saves their
-        // allocation and first touch in the next search.
-        thread_local Scratch scratch;
+        ScratchLease borrowed;
+        Scratch& scratch = borrowed.get();
         std::vector<Hit> local;
         for (;;) {
             if (poll && check) {
