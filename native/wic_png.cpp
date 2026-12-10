@@ -9,12 +9,15 @@
 #include <windows.h>
 #include <objidl.h>
 #include <wincodec.h>
-#include <wincrypt.h>
+
+#include <tmmintrin.h>
 
 #include <autogui/error.hpp>
 
 #include <algorithm>
 #include <array>
+#include <cstddef>
+#include <cstdint>
 #include <memory>
 #include <stdexcept>
 #include <system_error>
@@ -73,46 +76,59 @@ struct UnlockGlobal {
     void operator()(const BYTE*) const noexcept { GlobalUnlock(memory); }
 };
 
+// Copies `size` bytes, swapping the first and third byte of every complete
+// three-byte pixel; trailing bytes are copied unchanged.
+__attribute__((target("ssse3"))) std::size_t rgb_to_bgr_ssse3(const BYTE* rgb, BYTE* bgr,
+                                                              std::size_t size) noexcept {
+    // Five pixels per step; byte 15 (the next pixel's first byte) is copied
+    // as is and rewritten by the following step or the scalar tail.
+    const __m128i order = _mm_setr_epi8(2, 1, 0, 5, 4, 3, 8, 7, 6, 11, 10, 9, 14, 13, 12, 15);
+    std::size_t i = 0;
+    for (; i + 16 <= size; i += 15) {
+        const __m128i in = _mm_loadu_si128(reinterpret_cast<const __m128i*>(rgb + i));
+        _mm_storeu_si128(reinterpret_cast<__m128i*>(bgr + i), _mm_shuffle_epi8(in, order));
+    }
+    return i;
+}
+
+void rgb_to_bgr(const BYTE* rgb, BYTE* bgr, std::size_t size) noexcept {
+    static const bool ssse3 = __builtin_cpu_supports("ssse3") != 0;
+    std::size_t i = ssse3 ? rgb_to_bgr_ssse3(rgb, bgr, size) : 0;
+    for (; i + 2 < size; i += 3) {
+        bgr[i] = rgb[i + 2];
+        bgr[i + 1] = rgb[i + 1];
+        bgr[i + 2] = rgb[i];
+    }
+    for (; i < size; ++i) {
+        bgr[i] = rgb[i];
+    }
+}
+
 std::string parity_base64(const BYTE* data, std::size_t size) {
     static constexpr std::array<char, 65> table{
         "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"};
-    std::string out;
-    out.reserve((size + 2) / 3 * 4);
+    std::string out((size + 2) / 3 * 4, '\0');
+    char* o = out.data();
     std::size_t i = 0;
-    for (; i + 2 < size; i += 3) {
+    for (; i + 2 < size; i += 3, o += 4) {
         const auto v = (static_cast<std::uint32_t>(data[i]) << 16) |
                        (static_cast<std::uint32_t>(data[i + 1]) << 8) | data[i + 2];
-        out += table[(v >> 18) & 63];
-        out += table[(v >> 12) & 63];
-        out += table[(v >> 6) & 63];
-        out += table[v & 63];
+        o[0] = table[(v >> 18) & 63];
+        o[1] = table[(v >> 12) & 63];
+        o[2] = table[(v >> 6) & 63];
+        o[3] = table[v & 63];
     }
     if (i < size) {
         auto v = static_cast<std::uint32_t>(data[i]) << 16;
         if (i + 1 < size) {
             v |= static_cast<std::uint32_t>(data[i + 1]) << 8;
         }
-        out += table[(v >> 18) & 63];
-        out += table[(v >> 12) & 63];
-        out += i + 1 < size ? table[(v >> 6) & 63] : '=';
-        out += '=';
+        o[0] = table[(v >> 18) & 63];
+        o[1] = table[(v >> 12) & 63];
+        o[2] = i + 1 < size ? table[(v >> 6) & 63] : '=';
+        o[3] = '=';
     }
     return out;
-}
-
-std::string legacy_base64(const BYTE* data, DWORD size) {
-    constexpr DWORD flags = CRYPT_STRING_BASE64 | CRYPT_STRING_NOCRLF;
-    DWORD string_size{};
-    if (!CryptBinaryToStringA(data, size, flags, nullptr, &string_size)) {
-        throw_win32(GetLastError(), "CryptBinaryToStringA size");
-    }
-    std::string result(string_size, '\0');
-    if (!CryptBinaryToStringA(data, size, flags, result.data(), &string_size)) {
-        throw_win32(GetLastError(), "CryptBinaryToStringA");
-    }
-    // The size-taking call includes the null terminator; the writing call excludes it.
-    result.resize(string_size);
-    return result;
 }
 
 std::string stream_base64(IStream& stream, Encoding encoding) {
@@ -139,8 +155,10 @@ std::string stream_base64(IStream& stream, Encoding encoding) {
         }
         throw Error(ErrorCode::Screenshot, "GlobalLock failed");
     }
-    return legacy ? legacy_base64(bytes.get(), static_cast<DWORD>(size))
-                  : parity_base64(bytes.get(), static_cast<std::size_t>(size));
+    // Both encodings use padded base64 without line breaks; the legacy route
+    // used CryptBinaryToStringA (BASE64 | NOCRLF), which writes the same text
+    // several times slower (capture_test compares the two).
+    return parity_base64(bytes.get(), static_cast<std::size_t>(size));
 }
 
 } // namespace
@@ -161,10 +179,8 @@ std::string encode(const autogui::Screenshot& frame, autogui::Size size, Encodin
     std::vector<BYTE> bgr;
     if (parity) {
         // The parity route scales BGR to preserve its established pixel output.
-        bgr.assign(rgb.begin(), rgb.end());
-        for (std::size_t i = 0; i + 2 < bgr.size(); i += 3) {
-            std::swap(bgr[i], bgr[i + 2]);
-        }
+        bgr.resize(rgb.size());
+        rgb_to_bgr(rgb.data(), bgr.data(), rgb.size());
     }
     // WIC declares the legacy RGB buffer mutable even though it is read-only.
     BYTE* pixels = parity ? bgr.data() : const_cast<BYTE*>(rgb.data());
