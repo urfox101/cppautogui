@@ -6,6 +6,8 @@
 #endif
 #include <windows.h>
 
+#include <tmmintrin.h>
+
 #include "display.hpp"
 
 #include <autogui/dpi.hpp>
@@ -221,11 +223,7 @@ autogui::Screenshot blit(Rect region) {
         screenshot_error("Get RGBA data failed");
     }
     std::vector<std::uint8_t> rgb(width * height * 3);
-    for (std::size_t i = 0, o = 0; i < bgra.size(); i += 4, o += 3) {
-        rgb[o] = bgra[i + 2];
-        rgb[o + 1] = bgra[i + 1];
-        rgb[o + 2] = bgra[i];
-    }
+    bgra_to_rgb(bgra.data(), width * height, rgb.data());
     return autogui::Screenshot(static_cast<std::uint32_t>(region.width),
                                static_cast<std::uint32_t>(region.height), std::move(rgb));
 }
@@ -328,6 +326,34 @@ void move_cursor_desktop(autogui::Point point) {
     input.mi.dwFlags = MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK;
     if (SendInput(1, &input, sizeof(INPUT)) != 1) {
         throw Error(ErrorCode::Input, "virtual desktop SendInput failed: " + last_error_text());
+    }
+}
+
+namespace {
+
+// Four pixels per shuffle; each 16-byte store writes 12 RGB bytes and 4 that
+// the next store overwrites, so the loop stops 6 pixels short of the end.
+__attribute__((target("ssse3"))) std::size_t bgra_to_rgb_ssse3(const std::uint8_t* bgra,
+                                                              std::size_t pixels,
+                                                              std::uint8_t* rgb) noexcept {
+    const __m128i order = _mm_setr_epi8(2, 1, 0, 6, 5, 4, 10, 9, 8, 14, 13, 12, -1, -1, -1, -1);
+    std::size_t i = 0;
+    for (; i + 6 <= pixels; i += 4) {
+        const __m128i in = _mm_loadu_si128(reinterpret_cast<const __m128i*>(bgra + 4 * i));
+        _mm_storeu_si128(reinterpret_cast<__m128i*>(rgb + 3 * i), _mm_shuffle_epi8(in, order));
+    }
+    return i;
+}
+
+} // namespace
+
+void bgra_to_rgb(const std::uint8_t* bgra, std::size_t pixels, std::uint8_t* rgb) noexcept {
+    static const bool ssse3 = __builtin_cpu_supports("ssse3") != 0;
+    std::size_t i = ssse3 ? bgra_to_rgb_ssse3(bgra, pixels, rgb) : 0;
+    for (; i < pixels; ++i) {
+        rgb[3 * i] = bgra[4 * i + 2];
+        rgb[3 * i + 1] = bgra[4 * i + 1];
+        rgb[3 * i + 2] = bgra[4 * i];
     }
 }
 

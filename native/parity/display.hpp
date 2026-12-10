@@ -9,6 +9,7 @@
 
 #include <autogui/types.hpp>
 
+#include <cstddef>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -57,5 +58,9 @@ class Display {
 // SendInput over the virtual desktop (rsautogui display.rs move_cursor).
 // Throws InvalidArgument when the point is outside every active display.
 void move_cursor_desktop(autogui::Point point);
+
+// Converts `pixels` packed BGRA pixels to packed RGB (alpha dropped), as the
+// capture does. SSSE3 when the CPU has it; the result does not depend on it.
+void bgra_to_rgb(const std::uint8_t* bgra, std::size_t pixels, std::uint8_t* rgb) noexcept;
 
 } // namespace cppautogui::native::parity
