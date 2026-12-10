@@ -266,6 +266,28 @@ T integer(const json& value, std::string_view expected) {
     type_error(value, expected);
 }
 
+template <class Names>
+[[noreturn]] void unknown_field(const std::string& key, const Names& fields) {
+    std::string expected;
+    const auto count = fields.size();
+    if (count == 0) {
+        expected = "there are no fields";
+    } else if (count == 1) {
+        expected = "expected `" + std::string(*fields.begin()) + "`";
+    } else if (count == 2) {
+        expected = "expected `" + std::string(*fields.begin()) + "` or `" +
+                   std::string(*(fields.begin() + 1)) + "`";
+    } else {
+        expected = "expected one of ";
+        bool first = true;
+        for (const auto field : fields) {
+            expected += (first ? "`" : ", `") + std::string(field) + "`";
+            first = false;
+        }
+    }
+    invalid_arguments("unknown field `" + key + "`, " + expected);
+}
+
 } // namespace
 
 std::string ToolError::text() const {
@@ -350,27 +372,53 @@ Args::Args(const json& value, std::initializer_list<std::string_view> fields,
         type_error(value, type_name);
     }
     for (const auto& [key, _] : value.items()) {
-        if (std::find(fields.begin(), fields.end(), key) != fields.end()) {
-            continue;
+        if (std::find(fields.begin(), fields.end(), key) == fields.end()) {
+            unknown_field(key, fields);
         }
-        std::string expected;
-        const auto count = fields.size();
-        if (count == 0) {
-            expected = "there are no fields";
-        } else if (count == 1) {
-            expected = "expected `" + std::string(*fields.begin()) + "`";
-        } else if (count == 2) {
-            expected = "expected `" + std::string(*fields.begin()) + "` or `" +
-                       std::string(*(fields.begin() + 1)) + "`";
-        } else {
-            expected = "expected one of ";
-            bool first = true;
-            for (const auto field : fields) {
-                expected += (first ? "`" : ", `") + std::string(field) + "`";
-                first = false;
+    }
+}
+
+void decode_fields(const json& value, std::string_view type, std::span<const FieldSpec> fields) {
+    std::vector<std::string_view> names;
+    for (const FieldSpec& field : fields) {
+        names.push_back(field.name);
+    }
+    if (!value.is_object()) {
+        type_error(value, type);
+    }
+    for (const auto& [key, item] : value.items()) {
+        const auto field = std::find_if(fields.begin(), fields.end(),
+                                        [&](const FieldSpec& f) { return f.name == key; });
+        if (field == fields.end()) {
+            unknown_field(key, names);
+        }
+        if (item.is_null() && !field->required) {
+            continue; // Option<T>: null is None
+        }
+        switch (field->kind) {
+        case FieldKind::String:
+            (void)to_string(item);
+            break;
+        case FieldKind::Usize:
+            (void)integer<std::uint64_t>(item, "usize");
+            break;
+        case FieldKind::U32:
+            (void)to_u32(item);
+            break;
+        case FieldKind::F64:
+            if (!item.is_number()) {
+                type_error(item, "f64");
             }
+            break;
+        case FieldKind::Strings:
+            (void)to_strings(item);
+            break;
         }
-        invalid_arguments("unknown field `" + key + "`, " + expected);
+    }
+    for (const FieldSpec& field : fields) {
+        if (field.required && !value.contains(field.name)) {
+            invalid_arguments("missing field `" + std::string(field.name) + "`");
+        }
     }
 }
 
@@ -407,6 +455,13 @@ std::optional<bool> Args::opt_bool(std::string_view key) const {
     const auto* v = raw(key);
     return v ? std::optional(to_bool(*v)) : std::nullopt;
 }
+std::optional<double> Args::opt_f64(std::string_view key) const {
+    const auto* v = raw(key);
+    if (v && !v->is_number()) {
+        type_error(*v, "f64");
+    }
+    return v ? std::optional(v->get<double>()) : std::nullopt;
+}
 std::string Args::string(std::string_view key) const { return to_string(required(key)); }
 std::optional<std::string> Args::opt_string(std::string_view key) const {
     const auto* v = raw(key);
@@ -433,6 +488,13 @@ const json& to_sequence(const json& value) {
         type_error(value, "a sequence");
     }
     return value;
+}
+std::vector<std::string> to_strings(const json& value) {
+    std::vector<std::string> out;
+    for (const json& item : to_sequence(value)) {
+        out.push_back(to_string(item));
+    }
+    return out;
 }
 
 } // namespace cppautogui::native::parity

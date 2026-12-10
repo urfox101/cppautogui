@@ -3,13 +3,15 @@
 // (commit 3e52013).
 
 #include "desktop.hpp"
+#include "errors.hpp"
 #include "session.hpp"
+#include "util.hpp"
 #include "window_info.hpp"
 
-#include <algorithm>
 #include <cmath>
 #include <initializer_list>
-#include <limits>
+#include <stdexcept>
+#include <tuple>
 
 namespace cppautogui::native::parity {
 
@@ -27,147 +29,34 @@ constexpr const char* kCoordinates =
     throw Error(ErrorCode::InvalidArgument, "invalid tool arguments: " + detail);
 }
 
-std::string unexpected(const json& v) {
-    switch (v.type()) {
-    case json::value_t::null:
-        return "null";
-    case json::value_t::boolean:
-        return std::string("boolean `") + (v.get<bool>() ? "true" : "false") + "`";
-    case json::value_t::number_integer:
-    case json::value_t::number_unsigned:
-        return "integer `" + v.dump() + "`";
-    case json::value_t::number_float:
-        return "floating point `" + v.dump() + "`";
-    case json::value_t::string:
-        return "string " + v.dump();
-    case json::value_t::array:
-        return "sequence";
-    default:
-        return "map";
+// Checks the object and its field names, then runs `read`; the Rust window
+// tools report decoding failures as InvalidArgument errors. `read` returns a
+// braced tuple so the getters run, and fail, in field order.
+template <class Read>
+auto decode(const json& args, std::string_view type, std::initializer_list<std::string_view> fields,
+            Read read) {
+    try {
+        return read(Args(args, fields, type));
+    } catch (const std::invalid_argument& e) {
+        throw Error(ErrorCode::InvalidArgument, e.what());
     }
 }
 
-// Rejects non-objects and unknown fields; `expected` lists every field.
-void check_object(const json& args, const char* name,
-                  std::initializer_list<const char*> expected) {
-    if (!args.is_object()) {
-        bad_arguments("invalid type: " + unexpected(args) + ", expected struct " + name);
-    }
-    for (const auto& item : args.items()) {
-        const bool known = std::any_of(expected.begin(), expected.end(), [&](const char* f) {
-            return item.key() == f;
-        });
-        if (!known) {
-            std::string list;
-            for (const char* f : expected) {
-                list += (list.empty() ? "`" : ", `") + std::string(f) + "`";
-            }
-            bad_arguments("unknown field `" + item.key() + "`, expected " +
-                          (expected.size() == 1 ? "" : "one of ") + list);
-        }
-    }
-}
-
-// The member when present and not null.
-const json* field(const json& args, const char* key) {
-    const auto it = args.find(key);
-    return it == args.end() || it->is_null() ? nullptr : &*it;
-}
-
-std::optional<std::string> opt_string(const json& args, const char* key) {
-    const json* v = field(args, key);
-    if (v == nullptr) {
-        return std::nullopt;
-    }
-    if (!v->is_string()) {
-        bad_arguments("invalid type: " + unexpected(*v) + ", expected a string");
-    }
-    return v->get<std::string>();
-}
-
-std::string req_string(const json& args, const char* key) {
-    auto v = opt_string(args, key);
+// A required string; null counts as missing here.
+std::string req_string(const Args& a, std::string_view key) {
+    auto v = a.opt_string(key);
     if (!v) {
-        bad_arguments(std::string("missing field `") + key + "`");
+        invalid_arguments("missing field `" + std::string(key) + "`");
     }
-    return *v;
-}
-
-std::optional<bool> opt_bool(const json& args, const char* key) {
-    const json* v = field(args, key);
-    if (v == nullptr) {
-        return std::nullopt;
-    }
-    if (!v->is_boolean()) {
-        bad_arguments("invalid type: " + unexpected(*v) + ", expected a boolean");
-    }
-    return v->get<bool>();
-}
-
-std::optional<double> opt_f64(const json& args, const char* key) {
-    const json* v = field(args, key);
-    if (v == nullptr) {
-        return std::nullopt;
-    }
-    if (!v->is_number()) {
-        bad_arguments("invalid type: " + unexpected(*v) + ", expected f64");
-    }
-    return v->get<double>();
-}
-
-std::optional<std::int32_t> opt_i32(const json& args, const char* key) {
-    const json* v = field(args, key);
-    if (v == nullptr) {
-        return std::nullopt;
-    }
-    if (v->is_number_float() || !v->is_number()) {
-        bad_arguments("invalid type: " + unexpected(*v) + ", expected i32");
-    }
-    if (v->is_number_unsigned()) {
-        const auto u = v->get<std::uint64_t>();
-        if (u > static_cast<std::uint64_t>(std::numeric_limits<std::int32_t>::max())) {
-            bad_arguments("invalid value: integer `" + v->dump() + "`, expected i32");
-        }
-        return static_cast<std::int32_t>(u);
-    }
-    const auto i = v->get<std::int64_t>();
-    if (i < std::numeric_limits<std::int32_t>::min() ||
-        i > std::numeric_limits<std::int32_t>::max()) {
-        bad_arguments("invalid value: integer `" + v->dump() + "`, expected i32");
-    }
-    return static_cast<std::int32_t>(i);
-}
-
-std::optional<std::vector<std::string>> opt_string_list(const json& args, const char* key) {
-    const json* v = field(args, key);
-    if (v == nullptr) {
-        return std::nullopt;
-    }
-    if (!v->is_array()) {
-        bad_arguments("invalid type: " + unexpected(*v) + ", expected a sequence");
-    }
-    std::vector<std::string> out;
-    for (const json& item : *v) {
-        if (!item.is_string()) {
-            bad_arguments("invalid type: " + unexpected(item) + ", expected a string");
-        }
-        out.push_back(item.get<std::string>());
-    }
-    return out;
+    return std::move(*v);
 }
 
 // ---- shared helpers ---------------------------------------------------------
 
-std::size_t code_points(const std::string& text) {
-    return static_cast<std::size_t>(std::count_if(text.begin(), text.end(), [](char c) {
-        return (static_cast<unsigned char>(c) & 0xC0U) != 0x80U;
-    }));
-}
-
 desktop::WindowFilter window_filter(std::optional<std::string> title,
                                     std::optional<std::string> process, bool foreground,
                                     bool titled_only) {
-    if ((title && code_points(*title) > 256) || (process && code_points(*process) > 260)) {
+    if ((title && count_chars(*title) > 256) || (process && count_chars(*process) > 260)) {
         throw Error(ErrorCode::InvalidArgument, "title/process filter is too long");
     }
     return desktop::WindowFilter{std::move(title), std::move(process), foreground, titled_only};
@@ -195,11 +84,12 @@ void display_validate(const Display& display) { display.validate(); }
 // ---- tools ------------------------------------------------------------------
 
 ToolResult windows_list(Session& session, const json& args, const Check& check) {
-    check_object(args, "List", {"title", "process", "foreground", "titled_only"});
-    auto title = opt_string(args, "title");
-    auto process = opt_string(args, "process");
-    const auto foreground = opt_bool(args, "foreground");
-    const auto titled_only = opt_bool(args, "titled_only");
+    auto [title, process, foreground, titled_only] =
+        decode(args, "struct List", {"title", "process", "foreground", "titled_only"},
+               [](const Args& a) {
+                   return std::tuple{a.opt_string("title"), a.opt_string("process"),
+                                     a.opt_bool("foreground"), a.opt_bool("titled_only")};
+               });
     const desktop::WindowFilter filter = window_filter(
         std::move(title), std::move(process), foreground.value_or(false), titled_only.value_or(false));
     run_check(check);
@@ -209,11 +99,12 @@ ToolResult windows_list(Session& session, const json& args, const Check& check) 
 }
 
 ToolResult window_wait(Session& session, const json& args, const Check& check) {
-    check_object(args, "WindowWait", {"title", "process", "state", "timeout"});
-    auto title = opt_string(args, "title");
-    auto process = opt_string(args, "process");
-    const std::string state_text = req_string(args, "state");
-    const auto timeout_value = opt_f64(args, "timeout");
+    auto [title, process, state_text, timeout_value] =
+        decode(args, "struct WindowWait", {"title", "process", "state", "timeout"},
+               [](const Args& a) {
+                   return std::tuple{a.opt_string("title"), a.opt_string("process"),
+                                     req_string(a, "state"), a.opt_f64("timeout")};
+               });
 
     const desktop::WaitState state = desktop::parse_wait_state(state_text);
     const std::chrono::nanoseconds timeout = wait_timeout(timeout_value, 5.0);
@@ -235,12 +126,15 @@ ToolResult window_wait(Session& session, const json& args, const Check& check) {
 }
 
 ToolResult app_launch(Session& session, const json& args, const Check& check) {
-    check_object(args, "AppLaunch", {"path", "args", "cwd", "wait_title", "timeout"});
-    std::string path = req_string(args, "path");
-    auto launch_args = opt_string_list(args, "args");
-    auto cwd = opt_string(args, "cwd");
-    auto wait_title = opt_string(args, "wait_title");
-    const auto timeout_value = opt_f64(args, "timeout");
+    auto [path, launch_args, cwd, wait_title, timeout_value] =
+        decode(args, "struct AppLaunch", {"path", "args", "cwd", "wait_title", "timeout"},
+               [](const Args& a) {
+                   const json* list = a.raw("args");
+                   return std::tuple{req_string(a, "path"),
+                                     list ? to_strings(*list) : std::vector<std::string>{},
+                                     a.opt_string("cwd"), a.opt_string("wait_title"),
+                                     a.opt_f64("timeout")};
+               });
 
     const std::chrono::nanoseconds timeout = wait_timeout(timeout_value, 10.0);
     if (wait_title) {
@@ -248,8 +142,7 @@ ToolResult app_launch(Session& session, const json& args, const Check& check) {
             throw Error(ErrorCode::InvalidArgument, "wait_title must not be empty");
         }
     }
-    const desktop::Launch launch{std::move(path), launch_args.value_or(std::vector<std::string>{}),
-                                 std::move(cwd)};
+    const desktop::Launch launch{std::move(path), std::move(launch_args), std::move(cwd)};
     run_check(check);
     const std::uint32_t pid = desktop::launch(launch, check);
     if (!wait_title) {
@@ -276,13 +169,13 @@ ToolResult app_launch(Session& session, const json& args, const Check& check) {
 }
 
 ToolResult window_control(Session& session, const json& args, const Check& check) {
-    check_object(args, "Control", {"target", "action", "x", "y", "width", "height"});
-    const std::string target = req_string(args, "target");
-    const std::string action = req_string(args, "action");
-    const auto x = opt_i32(args, "x");
-    const auto y = opt_i32(args, "y");
-    const auto width = opt_i32(args, "width");
-    const auto height = opt_i32(args, "height");
+    const auto [target, action, x, y, width, height] =
+        decode(args, "struct Control", {"target", "action", "x", "y", "width", "height"},
+               [](const Args& a) {
+                   return std::tuple{req_string(a, "target"), req_string(a, "action"),
+                                     a.opt_i32("x"), a.opt_i32("y"), a.opt_i32("width"),
+                                     a.opt_i32("height")};
+               });
 
     std::optional<std::pair<std::int32_t, std::int32_t>> pair;
     if (action == "move" && !width && !height) {
@@ -318,9 +211,16 @@ ToolResult window_control(Session& session, const json& args, const Check& check
 }
 
 ToolResult window_to_display(Session& session, const json& args, const Check& check) {
-    check_object(args, "DisplayMove", {"target", "display"});
-    const std::string target = req_string(args, "target");
-    const std::string display_key = req_string(args, "display");
+    // Two fields listed as "one of", unlike Args' "`a` or `b`".
+    for (const auto& [key, _] : args.items()) {
+        if (args.is_object() && key != "target" && key != "display") {
+            bad_arguments("unknown field `" + key + "`, expected one of `target`, `display`");
+        }
+    }
+    const auto [target, display_key] =
+        decode(args, "struct DisplayMove", {"target", "display"}, [](const Args& a) {
+            return std::pair{req_string(a, "target"), req_string(a, "display")};
+        });
 
     const Display display = session.display(display_key);
     const autogui::Window window = session.target(target);

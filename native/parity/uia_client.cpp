@@ -1,6 +1,9 @@
 // Port of rsautogui src/uia.rs and src/uia_win.rs (commit 3e52013).
 #include "uia_client.hpp"
 
+#include "util.hpp"
+#include "win32.hpp"
+
 #include <autogui/dpi.hpp>
 
 #include <algorithm>
@@ -32,31 +35,6 @@ Error uia_error(std::string message) { return Error(ErrorCode::Uia, std::move(me
 
 Error unconfirmed() { return uia_error(std::string{kUnconfirmed}); }
 
-namespace {
-
-// The system text for `hr`, trailing whitespace trimmed (windows-rs
-// Error::message()); empty when Windows has none.
-std::string system_message(long hr) {
-    wchar_t* buffer = nullptr;
-    const DWORD length = FormatMessageW(
-        FORMAT_MESSAGE_ALLOCATE_BUFFER | FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS,
-        nullptr, static_cast<DWORD>(hr), 0, reinterpret_cast<wchar_t*>(&buffer), 0, nullptr);
-    std::string text;
-    if (length != 0 && buffer != nullptr) {
-        text = to_utf8(std::u16string_view{reinterpret_cast<const char16_t*>(buffer), length});
-    }
-    if (buffer != nullptr) {
-        LocalFree(buffer);
-    }
-    while (!text.empty() && (text.back() == ' ' || text.back() == '\r' || text.back() == '\n' ||
-                             text.back() == '\t')) {
-        text.pop_back();
-    }
-    return text;
-}
-
-} // namespace
-
 Error com_error(std::string_view context, long hr) {
     switch (hr) {
     case com::kElementNotAvailable:
@@ -70,7 +48,8 @@ Error com_error(std::string_view context, long hr) {
     }
     char code[16];
     std::snprintf(code, sizeof code, "0x%08lX", static_cast<unsigned long>(hr) & 0xFFFFFFFFUL);
-    return uia_error(std::string{context} + " failed: " + code + " " + system_message(hr));
+    return uia_error(std::string{context} + " failed: " + code + " " +
+                     win32::system_message(static_cast<DWORD>(hr)));
 }
 
 Error action_error(std::string_view context, long hr) {
@@ -157,21 +136,7 @@ std::size_t char_count(std::string_view text) {
 }
 
 std::string to_utf8(std::u16string_view text) {
-    std::string out;
-    out.reserve(text.size());
-    for (std::size_t i = 0; i < text.size(); ++i) {
-        const char32_t unit = text[i];
-        if (unit >= 0xD800 && unit <= 0xDBFF && i + 1 < text.size() && text[i + 1] >= 0xDC00 &&
-            text[i + 1] <= 0xDFFF) {
-            append_utf8(out, 0x10000 + ((unit - 0xD800) << 10) + (text[i + 1] - 0xDC00));
-            ++i;
-        } else if (unit >= 0xD800 && unit <= 0xDFFF) {
-            append_utf8(out, kReplacement);
-        } else {
-            append_utf8(out, unit);
-        }
-    }
-    return out;
+    return win32::utf8({reinterpret_cast<const wchar_t*>(text.data()), text.size()});
 }
 
 std::u16string to_utf16(std::string_view text) {
@@ -192,13 +157,7 @@ std::u16string to_utf16(std::string_view text) {
 std::string fold(std::string_view text) {
     if (std::all_of(text.begin(), text.end(),
                     [](char c) { return static_cast<unsigned char>(c) < 0x80; })) {
-        std::string out{text};
-        for (char& c : out) {
-            if (c >= 'A' && c <= 'Z') {
-                c = static_cast<char>(c - 'A' + 'a');
-            }
-        }
-        return out;
+        return ascii_lower(text);
     }
     std::u16string wide = to_utf16(text);
     if (wide.empty()) {
@@ -557,6 +516,11 @@ class Apartment {
     Apartment& operator=(const Apartment&) = delete;
 };
 
+std::string bstr_text(BSTR value) {
+    return value == nullptr ? std::string{}
+                            : to_utf8({reinterpret_cast<const char16_t*>(value), SysStringLen(value)});
+}
+
 // Owned BSTR.
 class Bstr {
   public:
@@ -578,13 +542,7 @@ class Bstr {
         SysFreeString(std::exchange(value_, nullptr));
         return &value_;
     }
-    [[nodiscard]] std::string utf8() const {
-        if (value_ == nullptr) {
-            return {};
-        }
-        return to_utf8(std::u16string_view{reinterpret_cast<const char16_t*>(value_),
-                                           SysStringLen(value_)});
-    }
+    [[nodiscard]] std::string utf8() const { return bstr_text(value_); }
 
   private:
     BSTR value_{nullptr};
@@ -622,11 +580,7 @@ class Variant {
         if (value_.vt != VT_BSTR) {
             return std::nullopt;
         }
-        if (value_.bstrVal == nullptr) {
-            return std::string{};
-        }
-        return to_utf8(std::u16string_view{reinterpret_cast<const char16_t*>(value_.bstrVal),
-                                           SysStringLen(value_.bstrVal)});
+        return bstr_text(value_.bstrVal);
     }
 
   private:
@@ -652,13 +606,17 @@ constexpr std::array<int, 16> kProperties{
     UIA_ValueValuePropertyId,
 };
 
+void check_hr(HRESULT hr, std::string_view context) {
+    if (FAILED(hr)) {
+        throw com_error(context, hr);
+    }
+}
+
 // Throws com_error(context, hr) on failure, or E_POINTER for S_OK with a
 // null out-pointer (what windows-rs reports for that case).
 template <class P>
 void expect(HRESULT hr, const P& out, std::string_view context) {
-    if (FAILED(hr)) {
-        throw com_error(context, hr);
-    }
+    check_hr(hr, context);
     if (!out) {
         throw com_error(context, E_POINTER);
     }
@@ -678,19 +636,10 @@ ComPtr<IUIAutomationCacheRequest> cache_request(IUIAutomation& automation, int s
     ComPtr<IUIAutomationCacheRequest> request;
     expect(automation.CreateCacheRequest(request.put()), request, "CreateCacheRequest");
     for (const int property : kProperties) {
-        const HRESULT hr = request->AddProperty(property);
-        if (FAILED(hr)) {
-            throw com_error("CacheRequest.AddProperty", hr);
-        }
+        check_hr(request->AddProperty(property), "CacheRequest.AddProperty");
     }
-    HRESULT hr = request->put_TreeScope(scope);
-    if (FAILED(hr)) {
-        throw com_error("CacheRequest.SetTreeScope", hr);
-    }
-    hr = request->put_TreeFilter(condition.get());
-    if (FAILED(hr)) {
-        throw com_error("CacheRequest.SetTreeFilter", hr);
-    }
+    check_hr(request->put_TreeScope(scope), "CacheRequest.SetTreeScope");
+    check_hr(request->put_TreeFilter(condition.get()), "CacheRequest.SetTreeFilter");
     return request;
 }
 
@@ -825,19 +774,13 @@ std::vector<ComPtr<IUIAutomationElement>> children_of(Com& com, IUIAutomationEle
     expect(element.BuildUpdatedCache(com.children.get(), updated.put()), updated,
            "BuildUpdatedCache");
     ComPtr<IUIAutomationElementArray> array;
-    const HRESULT hr = updated->GetCachedChildren(array.put());
-    if (FAILED(hr)) {
-        throw com_error("GetCachedChildren", hr);
-    }
+    check_hr(updated->GetCachedChildren(array.put()), "GetCachedChildren");
     std::vector<ComPtr<IUIAutomationElement>> out;
     if (!array) {
         return out; // S_OK with a null array: no children.
     }
     int length = 0;
-    const HRESULT length_hr = array->get_Length(&length);
-    if (FAILED(length_hr)) {
-        throw com_error("Length", length_hr);
-    }
+    check_hr(array->get_Length(&length), "Length");
     for (int i = 0; i < length; ++i) {
         ComPtr<IUIAutomationElement> kid;
         if (SUCCEEDED(array->GetElement(i, kid.put())) && kid) {
@@ -970,44 +913,41 @@ void act_on(HRESULT hr, std::string_view context) {
     }
 }
 
+// Calls `method` of the element's `I` pattern; a timeout there is "unconfirmed".
+template <class I, class Method>
+void act_through(IUIAutomationElement& element, int id, const GUID& iid, std::string_view name,
+                 Method method, std::string_view context) {
+    act_on((pattern_of<I>(element, id, iid, name).get()->*method)(), context);
+}
+
 void perform(IUIAutomationElement& element, UiAction action) {
+    using com::IUIAutomationExpandCollapsePattern;
     switch (action) {
     case UiAction::Invoke:
-        act_on(pattern_of<com::IUIAutomationInvokePattern>(element, UIA_InvokePatternId,
-                                                           com::kIidInvokePattern, "InvokePattern")
-                   ->Invoke(),
-               "InvokePattern.Invoke");
-        return;
+        return act_through<com::IUIAutomationInvokePattern>(
+            element, UIA_InvokePatternId, com::kIidInvokePattern, "InvokePattern",
+            &com::IUIAutomationInvokePattern::Invoke, "InvokePattern.Invoke");
     case UiAction::Toggle:
-        act_on(pattern_of<com::IUIAutomationTogglePattern>(element, UIA_TogglePatternId,
-                                                           com::kIidTogglePattern, "TogglePattern")
-                   ->Toggle(),
-               "TogglePattern.Toggle");
-        return;
+        return act_through<com::IUIAutomationTogglePattern>(
+            element, UIA_TogglePatternId, com::kIidTogglePattern, "TogglePattern",
+            &com::IUIAutomationTogglePattern::Toggle, "TogglePattern.Toggle");
     case UiAction::Select:
-        act_on(pattern_of<com::IUIAutomationSelectionItemPattern>(
-                   element, UIA_SelectionItemPatternId, com::kIidSelectionItemPattern,
-                   "SelectionItemPattern")
-                   ->Select(),
-               "SelectionItemPattern.Select");
-        return;
+        return act_through<com::IUIAutomationSelectionItemPattern>(
+            element, UIA_SelectionItemPatternId, com::kIidSelectionItemPattern,
+            "SelectionItemPattern", &com::IUIAutomationSelectionItemPattern::Select,
+            "SelectionItemPattern.Select");
     case UiAction::Expand:
-        act_on(pattern_of<com::IUIAutomationExpandCollapsePattern>(
-                   element, UIA_ExpandCollapsePatternId, com::kIidExpandCollapsePattern,
-                   "ExpandCollapsePattern")
-                   ->Expand(),
-               "ExpandCollapsePattern.Expand");
-        return;
-    case UiAction::Collapse:
-        act_on(pattern_of<com::IUIAutomationExpandCollapsePattern>(
-                   element, UIA_ExpandCollapsePatternId, com::kIidExpandCollapsePattern,
-                   "ExpandCollapsePattern")
-                   ->Collapse(),
-               "ExpandCollapsePattern.Collapse");
-        return;
+    case UiAction::Collapse: {
+        const bool expand = action == UiAction::Expand;
+        return act_through<IUIAutomationExpandCollapsePattern>(
+            element, UIA_ExpandCollapsePatternId, com::kIidExpandCollapsePattern,
+            "ExpandCollapsePattern",
+            expand ? &IUIAutomationExpandCollapsePattern::Expand
+                   : &IUIAutomationExpandCollapsePattern::Collapse,
+            expand ? "ExpandCollapsePattern.Expand" : "ExpandCollapsePattern.Collapse");
+    }
     case UiAction::Focus:
-        act_on(element.SetFocus(), "SetFocus");
-        return;
+        return act_on(element.SetFocus(), "SetFocus");
     }
 }
 

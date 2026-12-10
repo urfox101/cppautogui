@@ -28,16 +28,6 @@ PasteArgs parse_paste_args(const nlohmann::json& arguments) {
     return out;
 }
 
-std::size_t count_chars(std::string_view text) noexcept {
-    std::size_t count = 0;
-    for (const char c : text) {
-        if ((static_cast<unsigned char>(c) & 0xC0U) != 0x80U) {
-            ++count;
-        }
-    }
-    return count;
-}
-
 std::size_t validate_paste_text(std::string_view text) {
     const std::size_t count = count_chars(text);
     if (count > kMaxPasteChars) {

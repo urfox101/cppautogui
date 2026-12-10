@@ -6,6 +6,8 @@
 
 #include "display.hpp"
 #include "errors.hpp"
+#include "util.hpp"
+#include "win32.hpp"
 
 #include <autogui/error.hpp>
 
@@ -35,13 +37,7 @@ namespace {
 using autogui::Error;
 using autogui::ErrorCode;
 
-bool iequals(std::string_view a, std::string_view b) noexcept {
-    return a.size() == b.size() &&
-           std::equal(a.begin(), a.end(), b.begin(), [](char x, char y) {
-               const auto lower = [](char c) { return c >= 'A' && c <= 'Z' ? c - 'A' + 'a' : c; };
-               return lower(x) == lower(y);
-           });
-}
+bool iequals(std::string_view a, std::string_view b) { return ascii_lower(a) == ascii_lower(b); }
 
 Finding blocker(std::string code, std::string advice) {
     return Finding{Level::Blocker, std::move(code), std::move(advice)};
@@ -178,9 +174,6 @@ json to_json(const Facts& facts, const std::vector<Finding>& findings) {
                       ? json{{"ok", true}, {"uniform", facts.capture->uniform}}
                       : json{{"ok", false}, {"error", facts.capture->error}};
     }
-    const auto optional_u32 = [](const std::optional<std::uint32_t>& v) {
-        return v ? json(*v) : json(nullptr);
-    };
     json list = json::array();
     for (const Finding& f : findings) {
         list.push_back({{"level", f.level == Level::Blocker ? "blocker" : "warning"},
@@ -189,12 +182,12 @@ json to_json(const Facts& facts, const std::vector<Finding>& findings) {
     }
     return {
         {"ready", ready(findings)},
-        {"session_id", optional_u32(facts.session_id)},
-        {"console_session_id", optional_u32(facts.console_session_id)},
+        {"session_id", nullable(facts.session_id)},
+        {"console_session_id", nullable(facts.console_session_id)},
         {"on_console", facts.session_id.has_value() && facts.session_id == facts.console_session_id},
         {"remote", facts.remote},
-        {"connect_state", facts.connect_state ? json(*facts.connect_state) : json(nullptr)},
-        {"locked", facts.locked ? json(*facts.locked) : json(nullptr)},
+        {"connect_state", nullable(facts.connect_state)},
+        {"locked", nullable(facts.locked)},
         {"input_desktop",
          facts.input_desktop.ok() ? json(*facts.input_desktop.value)
                                   : json{{"error", facts.input_desktop.error}}},
@@ -212,7 +205,6 @@ namespace {
 constexpr DWORD kSessionInfoEx = 25; // WTSSessionInfoEx
 constexpr LONG kSessionLock = 0;     // WTS_SESSIONSTATE_LOCK
 constexpr LONG kSessionUnlock = 1;   // WTS_SESSIONSTATE_UNLOCK
-constexpr DWORD kOperationInProgress = 329; // ERROR_OPERATION_IN_PROGRESS
 
 // Layout of WTSINFOEXW (not in the MinGW headers); only Level, SessionState
 // and SessionFlags are read, but the size gates the read like Rust does.
@@ -291,67 +283,13 @@ std::pair<std::optional<std::string>, std::optional<bool>> session_info(DWORD se
     return {std::string(state_name(info.level1.session_state)), locked};
 }
 
-// Rust std::io::Error::from_raw_os_error Display on Windows.
-std::string os_error_text(DWORD code) {
-    std::array<wchar_t, 512> buffer{};
-    const DWORD length = FormatMessageW(FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS,
-                                        nullptr, code, 0, buffer.data(),
-                                        static_cast<DWORD>(buffer.size()), nullptr);
-    std::string text;
-    if (length > 0) {
-        const int size = WideCharToMultiByte(CP_UTF8, 0, buffer.data(), static_cast<int>(length),
-                                             nullptr, 0, nullptr, nullptr);
-        text.assign(static_cast<std::size_t>(std::max(size, 0)), '\0');
-        WideCharToMultiByte(CP_UTF8, 0, buffer.data(), static_cast<int>(length), text.data(), size,
-                            nullptr, nullptr);
-        while (!text.empty() && (text.back() == '\r' || text.back() == '\n' || text.back() == ' ')) {
-            text.pop_back();
-        }
-    } else {
-        text = "Unknown error";
-    }
-    return text + " (os error " + std::to_string(code) + ")";
-}
-
-// The Display text of Rust's win_error(operation).
-std::string win_error(const char* operation) {
-    const DWORD code = GetLastError();
-    if (code == ERROR_ACCESS_DENIED) {
-        return std::string("permission denied: ") + operation;
-    }
-    if (code == kOperationInProgress) {
-        return std::string("io: ") + operation +
-               ": Windows reports a power-saving or lock transition "
-               "(ERROR_OPERATION_IN_PROGRESS, " +
-               std::to_string(code) + ")";
-    }
-    return std::string("io: ") + operation + ": " + os_error_text(code);
-}
-
-struct DesktopCloser {
-    void operator()(HDESK desk) const noexcept { CloseDesktop(desk); }
-};
-
-// Name of the input desktop (Rust screensaver_windows::input_desktop).
+// Name of the input desktop, or the Display text of the error.
 Fallible<std::string> input_desktop() {
-    HDESK raw = OpenInputDesktop(0, FALSE, DESKTOP_READOBJECTS);
-    if (raw == nullptr) {
-        return Fallible<std::string>::failure(win_error("OpenInputDesktop(read)"));
+    try {
+        return Fallible<std::string>::success(win32::input_desktop());
+    } catch (const Error& e) {
+        return Fallible<std::string>::failure(error_message(e));
     }
-    const std::unique_ptr<std::remove_pointer_t<HDESK>, DesktopCloser> desktop(raw);
-    std::array<wchar_t, 256> name{};
-    DWORD needed = 0;
-    if (GetUserObjectInformationW(desktop.get(), UOI_NAME, name.data(),
-                                  static_cast<DWORD>(name.size() * sizeof(wchar_t)),
-                                  &needed) == FALSE) {
-        return Fallible<std::string>::failure(win_error("GetUserObjectInformationW"));
-    }
-    const auto length = static_cast<int>(std::wstring_view(name.data()).size());
-    const int size =
-        WideCharToMultiByte(CP_UTF8, 0, name.data(), length, nullptr, 0, nullptr, nullptr);
-    std::string text(static_cast<std::size_t>(std::max(size, 0)), '\0');
-    WideCharToMultiByte(CP_UTF8, 0, name.data(), length, text.data(), size, nullptr, nullptr);
-    return Fallible<std::string>::success(std::move(text));
 }
 
 // 64x64 (or smaller) centre of the primary display, read through the

@@ -1,5 +1,7 @@
 #include "argument_redaction.hpp"
 
+#include "util.hpp"
+
 #include <autogui/mcp_session.hpp>
 
 #include <string>
@@ -12,29 +14,14 @@ constexpr std::size_t max_argument_bytes = 8 * 1024;
 constexpr std::size_t max_string_chars = 300;
 constexpr std::size_t max_array_items = 256;
 
-bool utf8_lead(char ch) noexcept {
-    return (static_cast<unsigned char>(ch) & 0xC0U) != 0x80U;
-}
-
 std::string clip_string(std::string_view value) {
-    std::size_t chars = 0;
-    for (std::size_t index = 0; index < value.size(); ++index) {
-        if (utf8_lead(value[index]) && chars++ == max_string_chars) {
-            return std::string(value.substr(0, index)) + "\xE2\x80\xA6";
-        }
-    }
-    return std::string(value);
+    const std::size_t cut = prefix_bytes(value, max_string_chars);
+    return cut == value.size() ? std::string(value)
+                               : std::string(value.substr(0, cut)) + "\xE2\x80\xA6";
 }
 
 std::string text_length(std::string_view value) {
-    std::size_t chars = 0;
-    for (const char ch : value) {
-        chars += utf8_lead(ch);
-    }
-    std::string count = "[";
-    count += std::to_string(chars);
-    count += " chars]";
-    return count;
+    return "[" + std::to_string(count_chars(value)) + " chars]";
 }
 
 const json* field(const json& value, std::string_view key) {

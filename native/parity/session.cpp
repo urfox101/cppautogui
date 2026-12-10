@@ -17,6 +17,7 @@
 #include "stop_guard.hpp"
 #include "tools_data.hpp"
 #include "ui_state.hpp"
+#include "util.hpp"
 #include "window_info.hpp"
 
 #include <algorithm>
@@ -45,21 +46,11 @@ constexpr std::array<std::string_view, 8> preserves_proof{
     "session_status", "run",
 };
 
-template <std::size_t N>
-bool listed(const std::array<std::string_view, N>& names, std::string_view name) noexcept {
-    return std::find(names.begin(), names.end(), name) != names.end();
-}
-
 std::uint64_t next_generation(std::uint64_t current) {
     if (current == std::numeric_limits<std::uint64_t>::max()) {
         throw Error(ErrorCode::InvalidArgument, "restart session");
     }
     return current + 1;
-}
-
-std::string base_name(const std::string& path) {
-    const auto slash = path.find_last_of("\\/");
-    return slash == std::string::npos ? path : path.substr(slash + 1);
 }
 
 // Counts one level of call() nesting; restores it on return and on unwind.
@@ -98,10 +89,9 @@ void CaptureProof::fresh(std::chrono::steady_clock::time_point now) const {
     }
 }
 
-autogui::Point CaptureProof::point(const std::optional<std::string>& want_target,
-                                   const std::optional<std::string>& want_display,
-                                   std::string_view want_id, std::int32_t x, std::int32_t y,
-                                   std::chrono::steady_clock::time_point now) const {
+void CaptureProof::bind(const std::optional<std::string>& want_target,
+                        const std::optional<std::string>& want_display, std::string_view want_id,
+                        std::chrono::steady_clock::time_point now) const {
     if (want_target.has_value() == want_display.has_value()) {
         throw Error(ErrorCode::InvalidArgument,
                     "supply exactly one of target (window capture) or display (display_capture)");
@@ -117,6 +107,13 @@ autogui::Point CaptureProof::point(const std::optional<std::string>& want_target
                     "capture does not match target/display/id; capture again");
     }
     fresh(now);
+}
+
+autogui::Point CaptureProof::point(const std::optional<std::string>& want_target,
+                                   const std::optional<std::string>& want_display,
+                                   std::string_view want_id, std::int32_t x, std::int32_t y,
+                                   std::chrono::steady_clock::time_point now) const {
+    bind(want_target, want_display, want_id, now);
     if (!contains(autogui::Rect{0, 0, image.width, image.height}, x, y)) {
         throw Error(ErrorCode::InvalidArgument, "point must be inside the captured image");
     }
@@ -185,8 +182,7 @@ std::vector<json> Session::register_windows(std::vector<autogui::Window> windows
         const auto process = process_info(window.hwnd());
         detail["pid"] = process ? json(process->first) : json(nullptr);
         detail["process"] = process ? json(base_name(process->second)) : json(nullptr);
-        const auto cls = class_name(window.hwnd());
-        detail["class"] = cls ? json(*cls) : json(nullptr);
+        detail["class"] = nullable(class_name(window.hwnd()));
         auto key = "w" + std::to_string(generation_) + "-" + std::to_string(index);
         detail["target"] = key;
         targets_.insert_or_assign(std::move(key), std::move(window));

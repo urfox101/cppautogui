@@ -2,6 +2,7 @@
 #include "batch_tools.hpp"
 
 #include "errors.hpp"
+#include "util.hpp"
 
 #include <autogui/error.hpp>
 
@@ -18,11 +19,6 @@ using nlohmann::json;
 
 constexpr std::size_t max_steps = 8;
 constexpr std::array<std::string_view, 3> forbidden{"run", "app_launch", "screensaver"};
-
-template <std::size_t N>
-bool listed(const std::array<std::string_view, N>& names, std::string_view name) noexcept {
-    return std::find(names.begin(), names.end(), name) != names.end();
-}
 
 struct RawStep {
     std::string tool;

@@ -2,6 +2,8 @@
 // clipboard_read / clipboard_write helpers. Clipboard text never appears in
 // an error message or log line.
 
+#include "util.hpp"
+
 #include <nlohmann/json.hpp>
 
 #include <cstddef>
@@ -16,7 +18,7 @@ namespace cppautogui::native::parity::cua_clipboard {
 inline constexpr std::size_t kMaxClipboardChars = 100'000;
 
 // Number of Unicode scalar values in UTF-8 `text`.
-[[nodiscard]] std::size_t count_chars(std::string_view text) noexcept;
+using parity::count_chars;
 
 // The text clipboard_write accepts: at most 100000 characters, no NUL, valid
 // UTF-8. Returns the character count; InvalidArgument otherwise.
