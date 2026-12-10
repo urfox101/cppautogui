@@ -52,6 +52,41 @@ The result is JSON. A `PROVED` entry has satisfiable premises and an unsatisfiab
 - `v0.5.1` could report key-up success when the backend rejected the release and erase the hold. The fake-backend regression and the SMT model agree on the failing trace. The candidate propagates the error and retains the hold.
 - If a press delivers input before reporting an error and the backend also rejects the compensating release, the press can leave an unrecorded hold. The model exhibits this existing two-failure path. The repaired retry policy covers recorded holds.
 
+### Round 2 (`verify/invariants-round2`)
+
+Round 2 adds 43 PROVED checks, 7 COUNTEREXAMPLE entries and 2 FINDING entries to `check_invariants.py` (the checker now reports 66 PROVED, 10 COUNTEREXAMPLE, 2 FINDING, 0 FAIL). Limits are read from the C++ and JSON sources by `const()`/`literal()`, so a changed constant changes the model. Groups: `pipeline_arithmetic`, `template_statistics`, `fft_tiling`, `png_and_base64`, `redaction_and_protocol`, `state_machines`, `decode_and_allocation`, `catalog_lint`.
+
+| Invariant | Source | Status |
+| --- | --- | --- |
+| Legacy and parity image sizes agree; height in [1, source] | `capture.cpp` capture_geometry, `png_encoder.hpp` | PROVED |
+| `scale_axis` int64 product never overflows; maps [0,image) into [0,desktop) | `pointer_tools.cpp` 294-304 | PROVED |
+| `scale_axis` clamps very negative results to +INT32_MAX | same | Refuted in model, unreachable: `CaptureProof::point` (`session.cpp:120`) checks 0 <= x < image first. `repro/invariant_probes.cpp` probe 1 shows the value 2147483647 |
+| `drag_path` lerp has no overflow and stays between endpoints; `floor_div`; `luma` | `pointer_tools.cpp`, `locate_tools.cpp` | PROVED |
+| Legacy scroll bound 17895697 is the largest detent count whose x120 fits int32 | `tools.json` | PROVED |
+| Variance numerator `sq*n - sum^2` exact mod 2^64 below the 4 MP cap; flat error; prefix sums; workload product | `locate_tools.cpp` | PROVED (workload premise: haystack <= `max_capture_pixels`); an uncapped window of about 33.7 M pixels would wrap |
+| FFT tile side >= needle, steps >= 1, columns covered exactly once, exact-scan reads in bounds | `locate_tools.cpp` 232-293, 566-589 | PROVED (`next_pow2` assumed >= n; probe 4 checks 0..70000) |
+| base64 encode/decode bounds, PNG chunk walk, `trim_large` cut, `type_chunks` progress | `wic_png.cpp`, `image_file.cpp`, `cua_recording.cpp`, `pointer_tools.cpp` | PROVED |
+| UTF-8 lead-byte count equals scalar count for well-formed text | `argument_redaction.cpp` | PROVED |
+| stdio framing accepts exactly lines <= 1 MiB; nesting admits 65 container levels | `main.cpp` | PROVED; `repro/mcp_framing.py` agrees. The 65 is `depth > 64` with a 0-based depth, possibly intended as 64 |
+| ActionNotice `active_` cannot underflow; deadline fits; DPI MulDiv in range | `action_notice.cpp` | PROVED (premise dpi <= INT32_MAX) |
+| Stop watcher releases any hold pressed after a clear stop check | `cua_input.cpp`, `stop_release_watcher.hpp` | PROVED with the ledger lock; the lockless variant is a counterexample (not the code) |
+| Lock graph is acyclic (ledger -> backend input, UIA channel -> reply) | several | PROVED by ranking; backend never touches the ledger (source scan) |
+
+#### Round 2 counterexamples confirmed against the code
+
+- **Nested legacy `run` multiplies the 8-step cap.** `run` is in its own step enum and may nest to depth 4, so one request executes 1+8+64+512+4096 dispatches. `python verification/repro/run_amplification.py` (109,109-byte request) executed 4681 tool calls (`{'screen_size': 4096, 'run': 585}`) with `isError=False`. The parity route forbids nesting.
+- **A non-UTF-8 error message kills the server.** `os_error_text` (`locate_tools.cpp` ~425) uses `FormatMessageA`, so the text is in the ANSI code page. `serve()` calls `response->dump()` outside any `try`, and nlohmann throws type_error 316. `python verification/repro/locate_acp_error_kills_server.py` on this CP950 machine: the control returns replies [1,2,3] and exit 0; `locate` with a nonexistent absolute template returns only [1], exit 1, stderr `invalid UTF-8 byte at index 4: 0xA8`. Only the `FormatMessageA` path was confirmed.
+- **Template pixel cap runs after the decode.** `call_locate` decodes before `check_template_pixels`, and `decode_image_bytes` allocates `width*height*(4+3)` from IHDR. `python verification/repro/template_decode_cap.py`: a 35,069-byte PNG declaring 36,000,000 pixels is refused ("exceeds 4 megapixels") after peak working set grew from 8 MiB to 250 MiB.
+- **A wrong `capture_id` consumes the proof on the parity route but not on the legacy route.** `python verification/repro/proof_wrong_id.py`: legacy leaves `has_capture_proof` true, parity sets it false. May be by design.
+
+#### Observations, no failure
+
+- `argument_redaction.cpp` special-cases `clipboard_write` key `value`, but the schema only declares `text`; the branch is dead.
+- All other free-form string arguments are logged verbatim, clipped to 300 characters.
+- Stop-chord aliases: `repro/stop_chord_aliases.cpp` enumerated 1152 spellings that normalise to the chord; the guard accepts all and agrees with the SDK (enumeration, not a proof).
+
+Not examined: status tools, window and UI wait loops, clipboard tools, the UIA worker beyond reading, the screensaver journal beyond round 1, and `resize_triangle` weight sums (only tested, probe 3). `libautogui.a` is precompiled and its behaviour is an assumption wherever named above.
+
 The formulas describe source-level arithmetic and abstract state transitions. A proof of Windows, the compiled SDK archive, or all native execution paths remains outside this verification. The separate [historical regressions inventory](../docs/historical-regressions.md) maps 58 commits to the new generated properties, existing checks, unresolved coverage, and two observations from the shipped archive.
 
 ## Local check commands
