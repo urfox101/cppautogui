@@ -10,6 +10,7 @@
 
 #include <autogui/action_log.hpp>
 #include <autogui/backend.hpp>
+#include <autogui/keys.hpp>
 #include <autogui/mcp_session.hpp>
 
 #include <algorithm>
@@ -135,7 +136,10 @@ void unrelated_failures_preserve_holds() {
 // PRs #2, #3 and #6: test pixel-center mapping through the real legacy RPC
 // route, single use, and retirement when window-state capture is attempted.
 void capture_proofs_are_bounded_and_retired() {
-    for (const int max_width : {256, 257, 319, 640, 641, 800}) {
+    std::vector<int> widths{256, 257, 319, 640, 641, 642, 800, 16384};
+    for (int w = 258; w <= 272; ++w) widths.push_back(w);
+    for (int w = 636; w <= 640; ++w) widths.push_back(w);
+    for (const int max_width : widths) {
         visual_backend = nullptr;
         VisualSession session;
         require(visual_backend != nullptr, "VisualSession must use the fake backend");
@@ -381,7 +385,18 @@ void foreground_denial_is_shared_and_precedes_key_input() {
     VisualSession session;
     require(visual_backend != nullptr, "VisualSession must use the fake backend");
     const auto before = visual_backend->events();
-    for (const auto* key : {"shift", "ctrl", "f11", "a", "enter"}) {
+    // Every key name in the generated domain that the shared normalizer accepts
+    // must take the activation path first (round 2: previously five keys).
+    std::vector<std::string> domain{"shift", "ctrl", "alt", "win", "enter", "esc", "tab", "space", "backspace",
+                                    "delete", "up", "down", "left", "right", "home", "end", "pageup", "pagedown",
+                                    "ctrlright", "altright", "shiftright", "control", "return", "escape"};
+    for (char c = 'a'; c <= 'z'; ++c) domain.emplace_back(1, c);
+    for (char c = '0'; c <= '9'; ++c) domain.emplace_back(1, c);
+    for (int n = 1; n <= 24; ++n) domain.push_back("f" + std::to_string(n));
+    std::size_t accepted = 0;
+    for (const auto& key : domain) {
+        if (!autogui::keys::normalize(key)) continue;
+        ++accepted;
         const auto calls = activation_attempts;
         const auto result = session.call("key_down", {{"target", synthetic_target}, {"key", key}});
         require(result.at("isError") == true && activation_attempts == calls + 1
@@ -389,6 +404,8 @@ void foreground_denial_is_shared_and_precedes_key_input() {
                 "key_down bypassed the shared foreground activation path");
         require(visual_backend->events() == before, "foreground denial produced key events");
     }
+    require(accepted >= 70, "key domain shrank: " + std::to_string(accepted));
+    std::cout << accepted << " key_down names\n";
 }
 
 // Exercise the current production UIA worker with a controllably blocked
@@ -396,7 +413,7 @@ void foreground_denial_is_shared_and_precedes_key_input() {
 void uia_deadline_can_abandon_a_blocked_worker() {
     using namespace std::chrono_literals;
     struct Fake {};
-    for (const auto deadline : {80ms, 100ms, 120ms}) {
+    for (const auto deadline : {10ms, 20ms, 30ms, 40ms, 50ms, 60ms, 70ms, 80ms, 90ms, 100ms, 110ms, 120ms}) {
         parity::uia::Worker<Fake> worker{[] { return std::make_unique<Fake>(); }};
         auto began = std::make_shared<std::atomic<bool>>(false);
         auto began_acting = std::make_shared<std::promise<bool>>();
