@@ -90,7 +90,9 @@ int serve() {
             return 1;
         }
         if (auto response = endpoint.handle({buffer.data(), size})) {
-            std::cout << response->dump() << '\n' << std::flush;
+            // A reply must never end the connection: replace bytes that are not UTF-8.
+            std::cout << response->dump(-1, ' ', false, nlohmann::json::error_handler_t::replace)
+                      << '\n' << std::flush;
         }
     }
     if (!std::cin.eof()) {

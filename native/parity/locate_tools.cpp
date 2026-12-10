@@ -3,6 +3,7 @@
 #include "args_decode.hpp"
 #include "image_file.hpp"
 #include "session.hpp"
+#include "win32.hpp"
 
 #include <autogui/fft_locate.hpp>
 #include <autogui/locate.hpp>
@@ -1340,21 +1341,6 @@ class FftProposals {
     return q;
 }
 
-[[nodiscard]] std::string os_error_text(DWORD code) {
-    char* buffer = nullptr;
-    const DWORD length = FormatMessageA(
-        FORMAT_MESSAGE_ALLOCATE_BUFFER | FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS,
-        nullptr, code, 0, reinterpret_cast<LPSTR>(&buffer), 0, nullptr);
-    std::string text = length != 0 ? std::string(buffer, length) : "Unknown error";
-    if (buffer != nullptr) {
-        LocalFree(buffer);
-    }
-    while (!text.empty() && (text.back() == '\r' || text.back() == '\n' || text.back() == ' ')) {
-        text.pop_back();
-    }
-    return text + " (os error " + std::to_string(code) + ")";
-}
-
 } // namespace
 
 SearchArgs parse_search_args(const nlohmann::json& arguments) {
@@ -1445,7 +1431,7 @@ void check_template_file_size(const std::filesystem::path& path) {
     // generic errno), like Rust's fs::metadata.
     WIN32_FILE_ATTRIBUTE_DATA data{};
     if (GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &data) == 0) {
-        throw Error(ErrorCode::Io, os_error_text(GetLastError()));
+        throw Error(ErrorCode::Io, win32::os_error_text(GetLastError()));
     }
     const std::uintmax_t size = (static_cast<std::uintmax_t>(data.nFileSizeHigh) << 32) | data.nFileSizeLow;
     if (size > kMaxTemplateBytes) {
