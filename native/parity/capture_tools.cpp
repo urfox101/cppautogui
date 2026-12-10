@@ -2,6 +2,7 @@
 
 #include "errors.hpp"
 #include "png_encoder.hpp"
+#include "util.hpp"
 
 #include <autogui/dpi.hpp>
 #include <autogui/error.hpp>
@@ -24,12 +25,6 @@ using nlohmann::json;
 
 constexpr std::int64_t max_capture_pixels = 16'777'216;
 
-// AutoGui::check_safety (stop chord, corner fail-safe) in physical pixels.
-void safety(autogui::AutoGui& gui) {
-    const autogui::DpiGuard dpi;
-    gui.check_safety();
-}
-
 // Rust png(): reject a malformed frame before encoding.
 void check_frame(const autogui::Screenshot& frame) {
     const auto expected = static_cast<std::uint64_t>(frame.width()) * frame.height() * 3;
@@ -45,10 +40,6 @@ std::optional<Rect> decode_region(const Args& a) {
     }
     const Args r(*raw, {"left", "top", "width", "height"}, "struct CaptureRect");
     return Rect{r.i32("left"), r.i32("top"), r.i32("width"), r.i32("height")};
-}
-
-json optional_json(const std::optional<std::string>& value) {
-    return value ? json(*value) : json(nullptr);
 }
 
 } // namespace
@@ -134,6 +125,11 @@ void image_metadata(json& metadata, autogui::Size image, Rect region) {
         static_cast<double>(image.width) / static_cast<double>(std::max(region.width, 1));
 }
 
+void safety(autogui::AutoGui& gui) {
+    const autogui::DpiGuard dpi;
+    gui.check_safety();
+}
+
 void active(const autogui::Window& window) {
     if (!window.is_active() || window.is_minimized()) {
         throw Error(ErrorCode::PermissionDenied, "target window lost foreground focus");
@@ -174,6 +170,28 @@ autogui::Screenshot capture_region(autogui::AutoGui& gui, const Display* display
     return frame;
 }
 
+// Encodes `frame`, makes it the session's single-use proof and returns the
+// metadata both capture tools share, merged into `metadata`.
+ToolResult issue_capture(Session& session, autogui::Screenshot frame, Rect bounds, Rect region,
+                         std::optional<std::string> target, std::optional<std::string> display,
+                         std::optional<std::uint32_t> max_width, json metadata,
+                         const Check& check) {
+    check();
+    check_frame(frame);
+    const auto id = session.next_capture_id();
+    const auto taken = session.now();
+    auto encoded = encode_png(frame, max_width);
+    metadata["region"] = rect_json(region);
+    metadata["coordinates"] = "windows desktop physical pixels";
+    metadata["capture_id"] = id;
+    metadata["expires_in_seconds"] = 60;
+    metadata["single_use"] = true;
+    image_metadata(metadata, encoded.image, region);
+    session.capture = CaptureProof{id,     std::move(target), std::move(display), bounds,
+                                   region, std::move(frame),  encoded.image,      taken};
+    return ToolResult{std::move(metadata), std::move(encoded.png_base64)};
+}
+
 ToolResult display_capture(Session& session, const json& args, const Check& check) {
     const Args a(args, {"display", "region", "max_width"}, "struct DisplayCapture");
     const auto key = a.string("display");
@@ -189,27 +207,14 @@ ToolResult display_capture(Session& session, const json& args, const Check& chec
     check_max_width(max_width);
     check();
     auto frame = capture_region(session.gui(), &display, region);
-    check();
-    check_frame(frame);
-    const auto id = session.next_capture_id();
-    const auto taken = session.now();
-    auto encoded = encode_png(frame, max_width);
-    json metadata = {
-        {"display", key},
-        {"device_name", display.name()},
-        {"region", rect_json(region)},
-        {"coordinates", "windows desktop physical pixels"},
-        {"capture_id", id},
-        {"pointer_coordinates", "image-relative pixels of the returned PNG; origin at its "
-                                "top-left; use with display (not target)"},
-        {"expires_in_seconds", 60},
-        {"single_use", true},
-    };
-    image_metadata(metadata, encoded.image, region);
     // Screen-level proof: no window, bounds are the captured region.
-    session.capture = CaptureProof{id, std::nullopt, key, region, region, std::move(frame),
-                                   encoded.image, taken};
-    return ToolResult{std::move(metadata), std::move(encoded.png_base64)};
+    return issue_capture(session, std::move(frame), region, region, std::nullopt, key, max_width,
+                         {{"display", key},
+                          {"device_name", display.name()},
+                          {"pointer_coordinates",
+                           "image-relative pixels of the returned PNG; origin at its "
+                           "top-left; use with display (not target)"}},
+                         check);
 }
 
 ToolResult capture_window(Session& session, const json& args, const Check& check) {
@@ -237,26 +242,12 @@ ToolResult capture_window(Session& session, const json& args, const Check& check
     if (bounds != window.box_rect()) {
         throw Error(ErrorCode::InvalidArgument, "window moved during capture; retry");
     }
-    check();
-    check_frame(frame);
-    const auto id = session.next_capture_id();
-    const auto taken = session.now();
-    auto encoded = encode_png(frame, max_width);
-    json metadata = {
-        {"target", target},
-        {"display", optional_json(display_key)},
-        {"region", rect_json(region)},
-        {"coordinates", "windows desktop physical pixels"},
-        {"capture_id", id},
-        {"pointer_coordinates",
-         "image-relative pixels of the returned PNG; origin at its top-left"},
-        {"expires_in_seconds", 60},
-        {"single_use", true},
-    };
-    image_metadata(metadata, encoded.image, region);
-    session.capture = CaptureProof{id,     target, display_key,     bounds,
-                                   region, std::move(frame), encoded.image, taken};
-    return ToolResult{std::move(metadata), std::move(encoded.png_base64)};
+    return issue_capture(session, std::move(frame), bounds, region, target, display_key, max_width,
+                         {{"target", target},
+                          {"display", nullable(display_key)},
+                          {"pointer_coordinates",
+                           "image-relative pixels of the returned PNG; origin at its top-left"}},
+                         check);
 }
 
 ToolResult call_capture(Session& session, const std::string& name, const json& args,

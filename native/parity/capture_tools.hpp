@@ -34,6 +34,8 @@ void check_max_width(std::optional<std::uint32_t> max_width);
 // Adds "image" {"width","height"} and "scale" (image width / region width).
 void image_metadata(nlohmann::json& metadata, autogui::Size image, autogui::Rect region);
 
+// AutoGui::check_safety (stop chord, corner fail-safe) in physical pixels.
+void safety(autogui::AutoGui& gui);
 // PermissionDenied "target window lost foreground focus" unless the window
 // is the foreground window and not minimized.
 void active(const autogui::Window& window);

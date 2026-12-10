@@ -10,6 +10,8 @@
 
 #include "capture_tools.hpp"
 #include "errors.hpp"
+#include "util.hpp"
+#include "win32.hpp"
 
 #include <autogui/dpi.hpp>
 #include <autogui/error.hpp>
@@ -20,9 +22,7 @@
 #include <cmath>
 #include <exception>
 #include <limits>
-#include <memory>
 #include <thread>
-#include <type_traits>
 #include <utility>
 
 namespace cppautogui::native::parity {
@@ -43,10 +43,7 @@ constexpr nanoseconds sleep_slice = milliseconds{16};
 #define CREATE_WAITABLE_TIMER_HIGH_RESOLUTION 0x00000002
 #endif
 
-struct HandleCloser {
-    void operator()(HANDLE handle) const noexcept { CloseHandle(handle); }
-};
-using Handle = std::unique_ptr<std::remove_pointer_t<HANDLE>, HandleCloser>;
+using win32::Handle;
 
 // Sleeps with a high-resolution waitable timer, as Rust's thread::sleep does
 // on Windows 10 1803+; std::this_thread::sleep_for (Sleep) rounds up to the
@@ -77,12 +74,6 @@ void sleep_pause(const autogui::AutoGui& gui) {
     if (gui.settings().pause.count() > 0) {
         std::this_thread::sleep_for(gui.settings().pause);
     }
-}
-
-// AutoGui::check_safety (stop chord, corner fail-safe) in physical pixels.
-void safety(autogui::AutoGui& gui) {
-    const autogui::DpiGuard dpi;
-    gui.check_safety();
 }
 
 Point position(autogui::AutoGui& gui) {
@@ -150,14 +141,20 @@ struct PointerCall {
 
 PointerCall pointer_call(const std::string& name, const json& args) {
     PointerCall c;
-    if (name == "scroll") {
-        const Args a(args, {"target", "display", "capture_id", "x", "y", "clicks", "horizontal"},
-                     "struct Scroll");
+    // Fields every pointer tool has, read in declaration order.
+    const auto common = [&c](const Args& a, bool point) {
         c.target = a.opt_string("target");
         c.display = a.opt_string("display");
         c.capture_id = a.string("capture_id");
-        c.x = a.i32("x");
-        c.y = a.i32("y");
+        if (point) {
+            c.x = a.i32("x");
+            c.y = a.i32("y");
+        }
+    };
+    if (name == "scroll") {
+        const Args a(args, {"target", "display", "capture_id", "x", "y", "clicks", "horizontal"},
+                     "struct Scroll");
+        common(a, true);
         const auto clicks = a.i32("clicks");
         c.horizontal = a.opt_bool("horizontal").value_or(false);
         if (clicks == 0 || clicks < -100 || clicks > 100) {
@@ -169,11 +166,7 @@ PointerCall pointer_call(const std::string& name, const json& args) {
     }
     if (name == "pointer_move") {
         const Args a(args, {"target", "display", "capture_id", "x", "y"}, "struct PointerMove");
-        c.target = a.opt_string("target");
-        c.display = a.opt_string("display");
-        c.capture_id = a.string("capture_id");
-        c.x = a.i32("x");
-        c.y = a.i32("y");
+        common(a, true);
         c.action = Action::Move;
         return c;
     }
@@ -182,11 +175,7 @@ PointerCall pointer_call(const std::string& name, const json& args) {
                      {"target", "display", "capture_id", "x", "y", "to_x", "to_y", "button",
                       "duration_ms"},
                      "struct Drag");
-        c.target = a.opt_string("target");
-        c.display = a.opt_string("display");
-        c.capture_id = a.string("capture_id");
-        c.x = a.i32("x");
-        c.y = a.i32("y");
+        common(a, true);
         const auto to_x = a.i32("to_x");
         const auto to_y = a.i32("to_y");
         const auto button = a.opt_string("button");
@@ -203,9 +192,7 @@ PointerCall pointer_call(const std::string& name, const json& args) {
     if (name == "drag_path") {
         const Args a(args, {"target", "display", "capture_id", "points", "button", "duration_ms"},
                      "struct DragPath");
-        c.target = a.opt_string("target");
-        c.display = a.opt_string("display");
-        c.capture_id = a.string("capture_id");
+        common(a, false);
         for (const auto& p : to_sequence(a.required("points"))) {
             const Args point(p, {"x", "y"}, "struct PathPoint");
             c.path.push_back(Point{point.i32("x"), point.i32("y")});
@@ -227,11 +214,7 @@ PointerCall pointer_call(const std::string& name, const json& args) {
     }
     const Args a(args, {"target", "display", "capture_id", "x", "y", "button", "clicks"},
                  "struct CapturedPoint");
-    c.target = a.opt_string("target");
-    c.display = a.opt_string("display");
-    c.capture_id = a.string("capture_id");
-    c.x = a.i32("x");
-    c.y = a.i32("y");
+    common(a, true);
     const auto button = a.opt_string("button");
     const auto clicks = a.opt_u32("clicks").value_or(1);
     if (clicks < 1 || clicks > 3) {
@@ -283,10 +266,6 @@ void drag_path_display(autogui::AutoGui& gui, const Display& display,
         }
     }
     check();
-}
-
-json optional_json(const std::optional<std::string>& value) {
-    return value ? json(*value) : json(nullptr);
 }
 
 } // namespace
@@ -433,18 +412,7 @@ void sleep_sliced(nanoseconds duration, const std::function<void()>& poll) {
 
 void type_chunks(std::string_view text, const std::function<void(std::string_view)>& send) {
     while (!text.empty()) {
-        std::size_t end = 0;
-        int count = 0;
-        // Advance over 32 code points (UTF-8 lead bytes).
-        while (end < text.size()) {
-            if ((static_cast<unsigned char>(text[end]) & 0xC0) != 0x80) {
-                if (count == 32) {
-                    break;
-                }
-                ++count;
-            }
-            ++end;
-        }
+        const std::size_t end = prefix_bytes(text, 32);
         send(text.substr(0, end));
         text.remove_prefix(end);
     }
@@ -572,8 +540,8 @@ ToolResult call_pointer(Session& session, const std::string& name, const json& a
         throw Error(ErrorCode::InvalidArgument, "cursor moved before input; capture again");
     }
     json detail = {
-        {"target", optional_json(a.target)},
-        {"display", optional_json(a.display)},
+        {"target", nullable(a.target)},
+        {"display", nullable(a.display)},
         {"capture_id", a.capture_id},
         {"x", point.x},
         {"y", point.y},

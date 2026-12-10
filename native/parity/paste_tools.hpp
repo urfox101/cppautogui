@@ -3,6 +3,8 @@
 // crates/control/src/mcp/paste.rs and AutoGui::paste (src/clipboard.rs).
 // `call_paste` itself is declared in session.hpp.
 
+#include "util.hpp"
+
 #include <nlohmann/json.hpp>
 
 #include <chrono>
@@ -27,9 +29,6 @@ struct PasteArgs {
 
 // Rejects unknown fields and wrong types like serde (deny_unknown_fields).
 [[nodiscard]] PasteArgs parse_paste_args(const nlohmann::json& arguments);
-
-// Number of Unicode scalar values in UTF-8 `text` (Rust `chars().count()`).
-[[nodiscard]] std::size_t count_chars(std::string_view text) noexcept;
 
 // Validates the text limits before anything touches the session or the
 // clipboard: more than 20000 characters, or a NUL. Returns the char count.

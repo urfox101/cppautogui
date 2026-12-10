@@ -62,8 +62,11 @@ struct CaptureProof {
 
     // Throws InvalidArgument when older than 60 seconds.
     void fresh(std::chrono::steady_clock::time_point now) const;
-    // Maps an image-relative point to desktop pixels; exactly one of
-    // target/display must be supplied and match this proof and `id`.
+    // Exactly one of target/display must be supplied and match this proof
+    // and `id`, and the proof must be fresh; InvalidArgument otherwise.
+    void bind(const std::optional<std::string>& target, const std::optional<std::string>& display,
+              std::string_view id, std::chrono::steady_clock::time_point now) const;
+    // Maps an image-relative point to desktop pixels after bind().
     [[nodiscard]] autogui::Point point(const std::optional<std::string>& target,
                                        const std::optional<std::string>& display,
                                        std::string_view id, std::int32_t x, std::int32_t y,

@@ -1,7 +1,9 @@
 // ui_snapshot, ui_click, ui_set_value, ui_wait. Port of rsautogui
 // crates/control/src/mcp/ui.rs and crates/control/src/commands/ui.rs
 // (commit 3e52013).
+#include "errors.hpp"
 #include "ui_state.hpp"
+#include "util.hpp"
 
 #include <autogui/dpi.hpp>
 #include <autogui/gui.hpp>
@@ -115,11 +117,7 @@ namespace {
 // Rust `text.trim().is_empty()`: only Unicode White_Space characters.
 bool blank(std::string_view text) {
     const std::u16string wide = uia::to_utf16(text);
-    return std::all_of(wide.begin(), wide.end(), [](char16_t c) {
-        return (c >= 0x09 && c <= 0x0D) || c == 0x20 || c == 0x85 || c == 0xA0 || c == 0x1680 ||
-               (c >= 0x2000 && c <= 0x200A) || c == 0x2028 || c == 0x2029 || c == 0x202F ||
-               c == 0x205F || c == 0x3000;
-    });
+    return std::all_of(wide.begin(), wide.end(), [](char16_t c) { return is_rust_space(c); });
 }
 
 std::optional<std::string> clean(std::optional<std::string> field, const char* what) {
@@ -177,10 +175,6 @@ json rect_json(autogui::Rect rect) {
 
 namespace {
 
-json optional_json(const std::optional<std::string>& value) {
-    return value ? json(*value) : json(nullptr);
-}
-
 bool has_text(const UiNode& node, std::string_view needle) {
     return uia::fold(node.name).find(needle) != std::string::npos ||
            (node.value && uia::fold(*node.value).find(needle) != std::string::npos);
@@ -190,7 +184,7 @@ bool has_text(const UiNode& node, std::string_view needle) {
 
 json node_json(const UiNode& node, const std::optional<std::string>& element) {
     return json{
-        {"element", optional_json(element)},
+        {"element", nullable(element)},
         {"index", node.index},
         {"depth", node.depth},
         {"role", node.role},
@@ -201,7 +195,7 @@ json node_json(const UiNode& node, const std::optional<std::string>& element) {
         {"focused", node.focused},
         {"offscreen", node.offscreen},
         {"patterns", node.patterns},
-        {"value", optional_json(node.value)},
+        {"value", nullable(node.value)},
     };
 }
 
@@ -439,207 +433,59 @@ std::optional<std::string> UiState::element_ref(const std::string& target, const
 
 namespace {
 
-enum class Kind { String, Usize, F64, Strings };
+using K = FieldKind;
 
-struct Field {
-    std::string_view name;
-    Kind kind;
-    bool required;
-};
-
-[[noreturn]] void bad_arguments(const std::string& detail) {
-    throw std::invalid_argument("invalid tool arguments: " + detail);
-}
-
-// serde's de::Unexpected text for a JSON value.
-std::string unexpected(const json& value) {
-    switch (value.type()) {
-    case json::value_t::null:
-        return "null";
-    case json::value_t::boolean:
-        return std::string{"boolean `"} + (value.get<bool>() ? "true" : "false") + "`";
-    case json::value_t::number_integer:
-    case json::value_t::number_unsigned:
-        return "integer `" + value.dump() + "`";
-    case json::value_t::number_float:
-        return "floating point `" + value.dump() + "`";
-    case json::value_t::string:
-        return "string " + value.dump();
-    case json::value_t::array:
-        return "sequence";
-    case json::value_t::object:
-        return "map";
-    default:
-        return "unknown";
-    }
-}
-
-std::string_view expected(Kind kind) {
-    switch (kind) {
-    case Kind::String:
-        return "a string";
-    case Kind::Usize:
-        return "usize";
-    case Kind::F64:
-        return "f64";
-    case Kind::Strings:
-        return "a sequence";
-    }
-    return "a value";
-}
-
-[[noreturn]] void invalid_type(const json& value, std::string_view what) {
-    bad_arguments("invalid type: " + unexpected(value) + ", expected " + std::string{what});
-}
-
-void check_value(const json& value, const Field& field) {
-    if (value.is_null() && !field.required) {
-        return; // Option<T>: null is None
-    }
-    switch (field.kind) {
-    case Kind::String:
-        if (!value.is_string()) {
-            invalid_type(value, expected(field.kind));
-        }
-        return;
-    case Kind::Usize:
-        // nlohmann keeps integers built in C++ as signed even when >= 0.
-        if (value.is_number_unsigned() ||
-            (value.is_number_integer() && value.get<std::int64_t>() >= 0)) {
-            return;
-        }
-        if (value.is_number_integer()) {
-            bad_arguments("invalid value: " + unexpected(value) + ", expected usize");
-        }
-        invalid_type(value, expected(field.kind));
-    case Kind::F64:
-        if (!value.is_number()) {
-            invalid_type(value, expected(field.kind));
-        }
-        return;
-    case Kind::Strings:
-        if (!value.is_array()) {
-            invalid_type(value, expected(field.kind));
-        }
-        for (const json& item : value) {
-            if (!item.is_string()) {
-                invalid_type(item, "a string");
-            }
-        }
-        return;
-    }
-}
-
-// Validates `args` against `fields` like serde with deny_unknown_fields:
-// keys are visited in sorted order, then missing required fields reported.
-void decode(const json& args, std::string_view type_name, std::span<const Field> fields) {
-    if (!args.is_object()) {
-        invalid_type(args, "struct " + std::string{type_name});
-    }
-    for (const auto& [key, value] : args.items()) {
-        const auto field = std::find_if(fields.begin(), fields.end(),
-                                        [&](const Field& f) { return f.name == key; });
-        if (field == fields.end()) {
-            std::string list;
-            for (std::size_t i = 0; i < fields.size(); ++i) {
-                list += (i == 0 ? "`" : ", `") + std::string{fields[i].name} + "`";
-            }
-            const std::string head = fields.size() == 1 ? "expected " : "expected one of ";
-            bad_arguments("unknown field `" + key + "`, " + head + list);
-        }
-        check_value(value, *field);
-    }
-    for (const Field& field : fields) {
-        if (field.required && !args.contains(field.name)) {
-            bad_arguments("missing field `" + std::string{field.name} + "`");
-        }
-    }
-}
-
-std::optional<std::string> get_string(const json& args, std::string_view key) {
-    const auto found = args.find(key);
-    if (found == args.end() || found->is_null()) {
-        return std::nullopt;
-    }
-    return found->get<std::string>();
-}
-
-std::optional<std::size_t> get_usize(const json& args, std::string_view key) {
-    const auto found = args.find(key);
-    if (found == args.end() || found->is_null()) {
-        return std::nullopt;
-    }
-    // check_value() already rejected negative and non-integer values.
-    return static_cast<std::size_t>(found->get<std::uint64_t>());
-}
-
-std::optional<double> get_f64(const json& args, std::string_view key) {
-    const auto found = args.find(key);
-    if (found == args.end() || found->is_null()) {
-        return std::nullopt;
-    }
-    return found->get<double>();
-}
-
-std::optional<std::vector<std::string>> get_strings(const json& args, std::string_view key) {
-    const auto found = args.find(key);
-    if (found == args.end() || found->is_null()) {
-        return std::nullopt;
-    }
-    return found->get<std::vector<std::string>>();
-}
-
-constexpr std::array<Field, 5> kSnapshotFields{{
-    {"target", Kind::String, true},
-    {"query", Kind::String, false},
-    {"role", Kind::String, false},
-    {"max_nodes", Kind::Usize, false},
-    {"max_depth", Kind::Usize, false},
+constexpr std::array<FieldSpec, 5> kSnapshotFields{{
+    {"target", K::String, true},
+    {"query", K::String, false},
+    {"role", K::String, false},
+    {"max_nodes", K::Usize, false},
+    {"max_depth", K::Usize, false},
 }};
 
-constexpr std::array<Field, 7> kClickFields{{
-    {"target", Kind::String, true},
-    {"element", Kind::String, false},
-    {"name", Kind::String, false},
-    {"name_match", Kind::String, false},
-    {"role", Kind::String, false},
-    {"automation_id", Kind::String, false},
-    {"action", Kind::String, false},
+constexpr std::array<FieldSpec, 7> kClickFields{{
+    {"target", K::String, true},
+    {"element", K::String, false},
+    {"name", K::String, false},
+    {"name_match", K::String, false},
+    {"role", K::String, false},
+    {"automation_id", K::String, false},
+    {"action", K::String, false},
 }};
 
-constexpr std::array<Field, 7> kSetValueFields{{
-    {"target", Kind::String, true},
-    {"element", Kind::String, false},
-    {"name", Kind::String, false},
-    {"name_match", Kind::String, false},
-    {"role", Kind::String, false},
-    {"automation_id", Kind::String, false},
-    {"text", Kind::String, true},
+constexpr std::array<FieldSpec, 7> kSetValueFields{{
+    {"target", K::String, true},
+    {"element", K::String, false},
+    {"name", K::String, false},
+    {"name_match", K::String, false},
+    {"role", K::String, false},
+    {"automation_id", K::String, false},
+    {"text", K::String, true},
 }};
 
-constexpr std::array<Field, 6> kWaitFields{{
-    {"target", Kind::String, true},
-    {"text", Kind::String, true},
-    {"role", Kind::String, false},
-    {"state", Kind::String, false},
-    {"abort_on", Kind::Strings, false},
-    {"timeout", Kind::F64, false},
+constexpr std::array<FieldSpec, 6> kWaitFields{{
+    {"target", K::String, true},
+    {"text", K::String, true},
+    {"role", K::String, false},
+    {"state", K::String, false},
+    {"abort_on", K::Strings, false},
+    {"timeout", K::F64, false},
 }};
 
 uia::UiSnapshotOptions snapshot_options(const json& a) {
-    const std::size_t max_nodes = get_usize(a, "max_nodes").value_or(150);
+    const std::size_t max_nodes = decoded<std::size_t>(a, "max_nodes").value_or(150);
     if (max_nodes < 1 || max_nodes > 500) {
         throw uia::invalid_argument("max_nodes must be 1..500");
     }
-    const std::size_t max_depth = get_usize(a, "max_depth").value_or(12);
+    const std::size_t max_depth = decoded<std::size_t>(a, "max_depth").value_or(12);
     if (max_depth < 1 || max_depth > 30) {
         throw uia::invalid_argument("max_depth must be 1..30");
     }
-    std::optional<std::string> query = get_string(a, "query");
+    std::optional<std::string> query = decoded<std::string>(a, "query");
     if (query && uia::char_count(*query) > 256) {
         throw uia::invalid_argument("query must be at most 256 characters");
     }
-    std::optional<std::string> role = get_string(a, "role");
+    std::optional<std::string> role = decoded<std::string>(a, "role");
     if (role && (ui::blank(*role) || uia::char_count(*role) > 64)) {
         throw uia::invalid_argument("role must be 1..64 characters");
     }
@@ -652,22 +498,22 @@ uia::UiSnapshotOptions snapshot_options(const json& a) {
 }
 
 ui::WaitSpec wait_spec(const json& a) {
-    const std::string state = get_string(a, "state").value_or("present");
+    const std::string state = decoded<std::string>(a, "state").value_or("present");
     bool present = true;
     if (state == "absent") {
         present = false;
     } else if (state != "present") {
         throw uia::invalid_argument("state must be present|absent");
     }
-    const double timeout = get_f64(a, "timeout").value_or(5.0);
+    const double timeout = decoded<double>(a, "timeout").value_or(5.0);
     if (!std::isfinite(timeout) || timeout < 0.0 || timeout > 30.0) {
         throw uia::invalid_argument("timeout must be 0..30 seconds");
     }
     ui::WaitSpec spec;
     spec.text = a.at("text").get<std::string>();
-    spec.role = get_string(a, "role");
+    spec.role = decoded<std::string>(a, "role");
     spec.present = present;
-    spec.abort_on = get_strings(a, "abort_on").value_or(std::vector<std::string>{});
+    spec.abort_on = decoded<std::vector<std::string>>(a, "abort_on").value_or(std::vector<std::string>{});
     spec.timeout = std::chrono::duration_cast<uia::Duration>(std::chrono::duration<double>(timeout));
     ui::validate_wait(spec);
     return spec;
@@ -744,6 +590,13 @@ UiNode real_click(Session& session, uia::UiAutomation& ui, const autogui::Window
     return fresh;
 }
 
+// The element ref or name/role/automation_id selector of ui_click/ui_set_value.
+ui::Choice choice_of(const json& args) {
+    return ui::choice(decoded<std::string>(args, "element"), decoded<std::string>(args, "name"),
+                      decoded<std::string>(args, "name_match"), decoded<std::string>(args, "role"),
+                      decoded<std::string>(args, "automation_id"));
+}
+
 uia::Mutation mutation(Session& session) {
     return uia::Mutation{[&session] { session.gui().check_safety(); },
                          session.gui().settings().pause, session.worker_stop_guard()};
@@ -759,7 +612,7 @@ ToolResult call_ui(Session& session, const std::string& name, const json& args, 
     };
     UiState& state = ui_state(session);
     if (name == "ui_snapshot") {
-        decode(args, "Snapshot", kSnapshotFields);
+        decode_fields(args, "struct Snapshot", kSnapshotFields);
         const uia::UiSnapshotOptions options = snapshot_options(args);
         const std::string target = args.at("target").get<std::string>();
         const autogui::Window window = session.target(target);
@@ -792,12 +645,9 @@ ToolResult call_ui(Session& session, const std::string& name, const json& args, 
         }};
     }
     if (name == "ui_click") {
-        decode(args, "Click", kClickFields);
-        const ui::ClickAction action = ui::parse_action(get_string(args, "action"));
-        const ui::Choice choice =
-            ui::choice(get_string(args, "element"), get_string(args, "name"),
-                       get_string(args, "name_match"), get_string(args, "role"),
-                       get_string(args, "automation_id"));
+        decode_fields(args, "struct Click", kClickFields);
+        const ui::ClickAction action = ui::parse_action(decoded<std::string>(args, "action"));
+        const ui::Choice choice = choice_of(args);
         const std::string target = args.at("target").get<std::string>();
         const autogui::Window window = session.target(target);
         const UiSelector selector = state.selector(target, choice);
@@ -813,7 +663,7 @@ ToolResult call_ui(Session& session, const std::string& name, const json& args, 
                                  mutation(session));
         }
         return ToolResult{json{
-            {"element", ui::optional_json(state.element_ref(target, node))},
+            {"element", nullable(state.element_ref(target, node))},
             {"index", node.index},
             {"role", node.role},
             {"name", node.name},
@@ -823,15 +673,12 @@ ToolResult call_ui(Session& session, const std::string& name, const json& args, 
         }};
     }
     if (name == "ui_set_value") {
-        decode(args, "SetValue", kSetValueFields);
+        decode_fields(args, "struct SetValue", kSetValueFields);
         const std::string text = args.at("text").get<std::string>();
         if (uia::char_count(text) > ui::kMaxSetValueChars) {
             throw uia::invalid_argument("text exceeds 20000 characters");
         }
-        const ui::Choice choice =
-            ui::choice(get_string(args, "element"), get_string(args, "name"),
-                       get_string(args, "name_match"), get_string(args, "role"),
-                       get_string(args, "automation_id"));
+        const ui::Choice choice = choice_of(args);
         const std::string target = args.at("target").get<std::string>();
         const autogui::Window window = session.target(target);
         const UiSelector selector = state.selector(target, choice);
@@ -844,7 +691,7 @@ ToolResult call_ui(Session& session, const std::string& name, const json& args, 
         // Nodes with a ValuePattern but no value are password fields.
         const json matches = node.value ? json(readback == text) : json(nullptr);
         return ToolResult{json{
-            {"element", ui::optional_json(state.element_ref(target, node))},
+            {"element", nullable(state.element_ref(target, node))},
             {"index", node.index},
             {"role", node.role},
             {"name", node.name},
@@ -854,7 +701,7 @@ ToolResult call_ui(Session& session, const std::string& name, const json& args, 
         }};
     }
     if (name == "ui_wait") {
-        decode(args, "Wait", kWaitFields);
+        decode_fields(args, "struct Wait", kWaitFields);
         const ui::WaitSpec spec = wait_spec(args);
         const std::string target = args.at("target").get<std::string>();
         const autogui::Window window = session.target(target);
@@ -875,7 +722,7 @@ ToolResult call_ui(Session& session, const std::string& name, const json& args, 
         return ToolResult{json{
             {"state", outcome.state},
             {"matched", std::move(matched)},
-            {"aborted_on", outcome.aborted_on ? json(*outcome.aborted_on) : json(nullptr)},
+            {"aborted_on", nullable(outcome.aborted_on)},
             {"elapsed_ms", static_cast<std::uint64_t>(std::max<long long>(elapsed_ms, 0))},
             {"truncated", outcome.truncated},
             {"note", outcome.truncated && outcome.state == "absent"

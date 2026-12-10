@@ -46,6 +46,21 @@ std::string canonical_key(std::string_view key) {
     return std::move(*canonical);
 }
 
+// Presses, and on any error (the SDK reports the stop chord or fail-safe
+// after sending) releases before rethrowing the original error.
+template <class Press, class Release> void press_or_undo(Press press, Release release) {
+    try {
+        press();
+    } catch (...) {
+        try {
+            release();
+        } catch (...) {
+            // The original error is the one to report.
+        }
+        throw;
+    }
+}
+
 } // namespace
 
 std::string HeldInputs::check_hold(std::string_view key) const {
@@ -94,32 +109,13 @@ void HeldInputs::press_key(const std::string& canonical, const InputOps& ops) {
     // Allocate the key and its ledger slot before sending input.
     std::string held_key = canonical;
     keys_.reserve(kMaxHeldKeys);
-    try {
-        ops.press_key(held_key);
-    } catch (...) {
-        // The SDK reports the stop chord or fail-safe after sending the key.
-        try {
-            ops.release_key(held_key);
-        } catch (...) {
-            // The original error is the one to report.
-        }
-        throw;
-    }
+    press_or_undo([&] { ops.press_key(held_key); }, [&] { ops.release_key(held_key); });
     keys_.push_back(std::move(held_key));
 }
 
 void HeldInputs::press_button(MouseButton button, const InputOps& ops) {
     buttons_.reserve(3);
-    try {
-        ops.press_button(button);
-    } catch (...) {
-        try {
-            ops.release_button(button);
-        } catch (...) {
-            // The original error is the one to report.
-        }
-        throw;
-    }
+    press_or_undo([&] { ops.press_button(button); }, [&] { ops.release_button(button); });
     buttons_.push_back(button);
 }
 
@@ -308,8 +304,7 @@ json move_first(Session& session, const ButtonCall& call, const Check& check) {
 }
 
 json with_held(json detail, const HeldInputs& held) {
-    detail["held_keys"] = held.keys();
-    detail["held_buttons"] = held.button_names();
+    detail.update(held.held_json());
     return detail;
 }
 
