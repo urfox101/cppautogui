@@ -12,6 +12,7 @@
 
 #include "cua_tools.hpp"
 #include "errors.hpp"
+#include "win32.hpp"
 
 #include <autogui/error.hpp>
 
@@ -90,30 +91,7 @@ MessageWindow clipboard_owner() {
     return window;
 }
 
-std::size_t utf8_prefix_bytes(std::string_view text, std::size_t chars) noexcept {
-    std::size_t count = 0;
-    for (std::size_t i = 0; i < text.size(); ++i) {
-        if ((static_cast<unsigned char>(text[i]) & 0xC0U) != 0x80U) {
-            if (count == chars) {
-                return i;
-            }
-            ++count;
-        }
-    }
-    return text.size();
-}
-
 } // namespace
-
-std::size_t count_chars(std::string_view text) noexcept {
-    std::size_t count = 0;
-    for (const char c : text) {
-        if ((static_cast<unsigned char>(c) & 0xC0U) != 0x80U) {
-            ++count;
-        }
-    }
-    return count;
-}
 
 std::size_t validate_text(std::string_view text) {
     const std::size_t count = count_chars(text);
@@ -135,7 +113,7 @@ nlohmann::json read_result(const Contents& contents) {
         const std::string& text = contents.text ? *contents.text : std::string();
         const std::size_t length = count_chars(text);
         const bool truncated = length > kMaxClipboardChars;
-        return json{{"text", truncated ? text.substr(0, utf8_prefix_bytes(text, kMaxClipboardChars))
+        return json{{"text", truncated ? text.substr(0, prefix_bytes(text, kMaxClipboardChars))
                                        : text},
                     {"format", "text"},
                     {"length", length},
@@ -166,20 +144,7 @@ std::wstring to_utf16(std::string_view utf8) {
     return out;
 }
 
-std::string to_utf8(std::wstring_view utf16) {
-    if (utf16.empty()) {
-        return {};
-    }
-    const int size = static_cast<int>(std::min<std::size_t>(utf16.size(), INT32_MAX));
-    // Unpaired surrogates become U+FFFD.
-    const int bytes = WideCharToMultiByte(CP_UTF8, 0, utf16.data(), size, nullptr, 0, nullptr, nullptr);
-    if (bytes <= 0) {
-        return {};
-    }
-    std::string out(static_cast<std::size_t>(bytes), '\0');
-    WideCharToMultiByte(CP_UTF8, 0, utf16.data(), size, out.data(), bytes, nullptr, nullptr);
-    return out;
-}
+std::string to_utf8(std::wstring_view utf16) { return win32::utf8(utf16); }
 
 Contents read_clipboard() {
     const OpenClipboardScope open(nullptr);

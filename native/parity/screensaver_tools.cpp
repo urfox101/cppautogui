@@ -4,6 +4,8 @@
 #include "screensaver_tools.hpp"
 
 #include "errors.hpp"
+#include "util.hpp"
+#include "win32.hpp"
 
 #include <autogui/error.hpp>
 
@@ -43,35 +45,11 @@ using namespace std::chrono_literals;
 
 // ---- small helpers ---------------------------------------------------------
 
-std::string narrow(std::wstring_view text) {
-    if (text.empty()) {
-        return {};
-    }
-    const int size = WideCharToMultiByte(CP_UTF8, 0, text.data(), static_cast<int>(text.size()),
-                                         nullptr, 0, nullptr, nullptr);
-    std::string out(static_cast<std::size_t>(std::max(size, 0)), '\0');
-    if (size > 0) {
-        WideCharToMultiByte(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), out.data(),
-                            size, nullptr, nullptr);
-    }
-    return out;
-}
+using win32::last_error;
+using win32::win_error;
+using win32::wide;
 
-std::wstring widen(std::string_view text) {
-    if (text.empty()) {
-        return {};
-    }
-    const int size = MultiByteToWideChar(CP_UTF8, 0, text.data(), static_cast<int>(text.size()),
-                                         nullptr, 0);
-    std::wstring out(static_cast<std::size_t>(std::max(size, 0)), L'\0');
-    if (size > 0) {
-        MultiByteToWideChar(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), out.data(),
-                            size);
-    }
-    return out;
-}
-
-std::string path_text(const std::filesystem::path& path) { return narrow(path.native()); }
+std::string path_text(const std::filesystem::path& path) { return win32::utf8(path.native()); }
 
 std::string trim(std::string_view text) {
     const auto space = [](char c) { return std::isspace(static_cast<unsigned char>(c)) != 0; };
@@ -86,45 +64,7 @@ std::string trim(std::string_view text) {
 
 std::string bool_text(bool value) { return value ? "true" : "false"; }
 
-// Rust io::Error Display of an OS error: "<system message> (os error N)".
-std::string os_error(DWORD code) {
-    wchar_t* buffer = nullptr;
-    const DWORD length = FormatMessageW(
-        FORMAT_MESSAGE_ALLOCATE_BUFFER | FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS,
-        nullptr, code, 0, reinterpret_cast<wchar_t*>(&buffer), 0, nullptr);
-    std::string message;
-    if (length != 0 && buffer != nullptr) {
-        message = trim(narrow(std::wstring_view(buffer, length)));
-    }
-    if (buffer != nullptr) {
-        LocalFree(buffer);
-    }
-    if (message.empty()) {
-        message = "Unknown error";
-    }
-    return message + " (os error " + std::to_string(code) + ")";
-}
-
-Error io_error(DWORD code) { return Error(ErrorCode::Io, os_error(code)); }
-
-// winerror.h value; older MinGW headers lack the name.
-constexpr DWORD error_operation_in_progress = 329;
-
-// screensaver_windows.rs win_error, with the last error captured by the caller.
-Error win_error(const std::string& operation, DWORD code) {
-    if (code == ERROR_ACCESS_DENIED) {
-        return Error(ErrorCode::PermissionDenied, operation);
-    }
-    if (code == error_operation_in_progress) {
-        return Error(ErrorCode::Io,
-                     operation +
-                         ": Windows reports a power-saving or lock transition "
-                         "(ERROR_OPERATION_IN_PROGRESS, " +
-                         std::to_string(code) + ")");
-    }
-    return Error(ErrorCode::Io, operation + ": " + os_error(code));
-}
-Error last_error(const std::string& operation) { return win_error(operation, GetLastError()); }
+Error io_error(DWORD code) { return Error(ErrorCode::Io, win32::os_error_text(code)); }
 
 // ---- the durable context (Context in screensaver_windows.rs) ---------------
 
@@ -136,7 +76,7 @@ struct Context {
     static Context open(Platform& platform) {
         auto logon = platform.logon();
         auto journal = platform.local_app_data() / L"autogui" /
-                       widen("screensaver-pause-" + logon + ".state");
+                       wide("screensaver-pause-" + logon + ".state");
         return Context{platform, std::move(logon), std::move(journal)};
     }
 
@@ -289,52 +229,25 @@ std::optional<std::string> cli_hint(const Error& error, bool z) {
 
 // ---- the real Win32 platform ------------------------------------------------
 
-struct OwnedHandle {
-    HANDLE handle{nullptr};
-    OwnedHandle() = default;
-    explicit OwnedHandle(HANDLE h) : handle(h) {}
-    OwnedHandle(const OwnedHandle&) = delete;
-    OwnedHandle& operator=(const OwnedHandle&) = delete;
-    ~OwnedHandle() { reset(); }
-    void reset() noexcept {
-        if (handle != nullptr && handle != INVALID_HANDLE_VALUE) {
-            CloseHandle(handle);
-        }
-        handle = nullptr;
-    }
-};
-
-struct OwnedDesktop {
-    HDESK desktop{nullptr};
-    explicit OwnedDesktop(HDESK d) : desktop(d) {}
-    OwnedDesktop(const OwnedDesktop&) = delete;
-    OwnedDesktop& operator=(const OwnedDesktop&) = delete;
-    ~OwnedDesktop() {
-        if (desktop != nullptr) {
-            CloseDesktop(desktop);
-        }
-    }
-};
-
 class MutexLock final : public Platform::Handle {
   public:
     explicit MutexLock(HANDLE mutex) : mutex_(mutex) {}
-    ~MutexLock() override { ReleaseMutex(mutex_.handle); } // then CloseHandle
+    ~MutexLock() override { ReleaseMutex(mutex_.get()); } // then CloseHandle
 
   private:
-    OwnedHandle mutex_;
+    win32::Handle mutex_;
 };
 
 class EventSignal final : public Platform::Signal {
   public:
     explicit EventSignal(HANDLE event) : event_(event) {}
     void set() override {
-        if (!SetEvent(event_.handle)) {
+        if (!SetEvent(event_.get())) {
             throw last_error("SetEvent");
         }
     }
     bool wait(std::chrono::milliseconds wait) override {
-        switch (WaitForSingleObject(event_.handle, static_cast<DWORD>(wait.count()))) {
+        switch (WaitForSingleObject(event_.get(), static_cast<DWORD>(wait.count()))) {
         case WAIT_OBJECT_0:
             return true;
         case WAIT_TIMEOUT:
@@ -345,7 +258,7 @@ class EventSignal final : public Platform::Signal {
     }
 
   private:
-    OwnedHandle event_;
+    win32::Handle event_;
 };
 
 class DisplayAwake final : public Platform::Handle {
@@ -368,19 +281,17 @@ std::optional<DWORD> saver_process(HWND hwnd) {
     if (GetWindowThreadProcessId(hwnd, &pid) == 0) {
         return std::nullopt;
     }
-    const OwnedHandle process(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid));
-    if (process.handle == nullptr) {
+    const win32::Handle process(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid));
+    if (!process) {
         throw last_error("OpenProcess(screen saver identity)");
     }
     std::wstring image(32'768, L'\0');
     DWORD length = static_cast<DWORD>(image.size());
-    if (!QueryFullProcessImageNameW(process.handle, 0, image.data(), &length)) {
+    if (!QueryFullProcessImageNameW(process.get(), 0, image.data(), &length)) {
         throw last_error("QueryFullProcessImageNameW");
     }
     image.resize(length);
-    std::string name = narrow(image);
-    std::transform(name.begin(), name.end(), name.begin(),
-                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    const std::string name = ascii_lower(win32::utf8(image));
     if (name.size() < 4 || name.compare(name.size() - 4, 4, ".scr") != 0) {
         return std::nullopt;
     }
@@ -425,10 +336,10 @@ class WindowsPlatform final : public Platform {
         if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &raw)) {
             throw last_error("OpenProcessToken");
         }
-        const OwnedHandle token(raw);
+        const win32::Handle token(raw);
         TOKEN_STATISTICS statistics{};
         DWORD length = 0;
-        if (!GetTokenInformation(token.handle, TokenStatistics, &statistics, sizeof(statistics),
+        if (!GetTokenInformation(token.get(), TokenStatistics, &statistics, sizeof(statistics),
                                  &length)) {
             throw last_error("GetTokenInformation");
         }
@@ -467,16 +378,16 @@ class WindowsPlatform final : public Platform {
 
     std::unique_ptr<Handle> lock(const std::string& logon,
                                  std::chrono::milliseconds wait) override {
-        const auto name = widen("Local\\AutoGui.ScreenSaver." + logon + ".Mutex");
+        const auto name = wide("Local\\AutoGui.ScreenSaver." + logon + ".Mutex");
         const HANDLE raw = CreateMutexW(nullptr, FALSE, name.c_str());
         if (raw == nullptr) {
             throw last_error("CreateMutexW");
         }
-        OwnedHandle mutex(raw);
+        win32::Handle mutex(raw);
         switch (WaitForSingleObject(raw, static_cast<DWORD>(wait.count()))) {
         case WAIT_OBJECT_0:
         case WAIT_ABANDONED:
-            mutex.handle = nullptr;
+            (void)mutex.release();
             return std::make_unique<MutexLock>(raw);
         case WAIT_TIMEOUT:
             return nullptr;
@@ -488,7 +399,7 @@ class WindowsPlatform final : public Platform {
     std::unique_ptr<Signal> resume_signal(const std::string& logon) override {
         // Consume a resume signal when the sole pause owner observes it. Do
         // not reset at startup: that would discard a concurrent resume.
-        const auto name = widen("Local\\AutoGui.ScreenSaver." + logon + ".Resume");
+        const auto name = wide("Local\\AutoGui.ScreenSaver." + logon + ".Resume");
         const HANDLE raw = CreateEventW(nullptr, FALSE, FALSE, name.c_str());
         if (raw == nullptr) {
             throw last_error("CreateEventW");
@@ -507,21 +418,7 @@ class WindowsPlatform final : public Platform {
         return std::make_unique<DisplayAwake>(previous);
     }
 
-    std::string input_desktop() override {
-        const HDESK raw = OpenInputDesktop(0, FALSE, DESKTOP_READOBJECTS);
-        if (raw == nullptr) {
-            throw last_error("OpenInputDesktop(read)");
-        }
-        const OwnedDesktop desktop(raw);
-        std::array<wchar_t, 256> name{};
-        DWORD needed = 0;
-        if (!GetUserObjectInformationW(raw, UOI_NAME, name.data(),
-                                       static_cast<DWORD>(sizeof(name)), &needed)) {
-            throw last_error("GetUserObjectInformationW");
-        }
-        const auto end = std::find(name.begin(), name.end(), L'\0');
-        return narrow(std::wstring_view(name.data(), static_cast<std::size_t>(end - name.begin())));
-    }
+    std::string input_desktop() override { return win32::input_desktop(); }
 
     std::optional<std::uint32_t> cursor_error() override {
         POINT point{};
@@ -538,7 +435,7 @@ class WindowsPlatform final : public Platform {
             throw last_error("cannot access Screen-saver desktop; unlock Windows or dismiss the "
                              "screen saver manually");
         }
-        const OwnedDesktop desktop(raw);
+        const win32::Desktop desktop(raw);
         std::vector<HWND> windows;
         if (!EnumDesktopWindows(raw, &collect_windows, reinterpret_cast<LPARAM>(&windows))) {
             throw last_error("EnumDesktopWindows(Screen-saver)");
@@ -667,10 +564,7 @@ bool zh() {
     if (value == nullptr) {
         return false;
     }
-    std::string lower(value);
-    std::transform(lower.begin(), lower.end(), lower.begin(),
-                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-    return lower.rfind("zh", 0) == 0;
+    return ascii_lower(value).rfind("zh", 0) == 0;
 }
 
 namespace text {
@@ -904,19 +798,9 @@ void pause(Platform& platform, std::uint64_t seconds, const std::function<bool()
             try {
                 (void)context.restore();
             } catch (...) {
-                const auto error = std::current_exception();
-                std::string message;
-                try {
-                    std::rethrow_exception(error);
-                } catch (const Error& e) {
-                    message = error_message(e);
-                } catch (const std::exception& e) {
-                    message = e.what();
-                } catch (...) {
-                    message = "unknown exception";
-                }
-                context.platform.diagnostic(
-                    text::restore_failed(zh(), message, path_text(context.journal)));
+                // restore() raises autogui::Error or allocation failures only.
+                context.platform.diagnostic(text::restore_failed(
+                    zh(), report(std::current_exception()).message, path_text(context.journal)));
             }
         }
     } guard(context);
@@ -981,15 +865,15 @@ namespace {
 constexpr DWORD report_capacity = 4096;
 constexpr char ready_byte = '\0';
 
-void create_helper_pipe(OwnedHandle& read, OwnedHandle& write) {
+void create_helper_pipe(win32::Handle& read, win32::Handle& write) {
     SECURITY_ATTRIBUTES attributes{sizeof(SECURITY_ATTRIBUTES), nullptr, TRUE};
     HANDLE read_end = nullptr;
     HANDLE write_end = nullptr;
     if (!CreatePipe(&read_end, &write_end, &attributes, report_capacity)) {
         throw last_error("CreatePipe(screensaver helper)");
     }
-    read.handle = read_end;
-    write.handle = write_end;
+    read.reset(read_end);
+    write.reset(write_end);
 }
 
 HANDLE inherited_pipe(std::string_view argument) noexcept {
@@ -1042,14 +926,14 @@ int run_pause_helper(std::string_view seconds, std::string_view lease_pipe,
     if (!lease_end || !report_end || lease_end == report_end) {
         return 1;
     }
-    const OwnedHandle lease(lease_end);
-    const OwnedHandle report(report_end);
+    const win32::Handle lease(lease_end);
+    const win32::Handle report(report_end);
     try {
         const auto command = parse_command({"pause", std::string(seconds), "--managed"});
         std::string unused_output;
-        pause(*windows_platform(), command.seconds, [&] { return lease_closed(lease.handle); },
+        pause(*windows_platform(), command.seconds, [&] { return lease_closed(lease.get()); },
               [&] {
-                  if (!write_report(report.handle, {&ready_byte, 1})) {
+                  if (!write_report(report.get(), {&ready_byte, 1})) {
                       // A parent that disconnected during startup cannot receive a lease.
                       // Unwind through the same recovery guard.
                       throw Error(ErrorCode::Io, "screensaver helper readiness could not be delivered");
@@ -1060,7 +944,7 @@ int run_pause_helper(std::string_view seconds, std::string_view lease_pipe,
     } catch (...) {
         try {
             const auto detail = cli_error_text(std::current_exception());
-            (void)write_report(report.handle, std::string_view(detail).substr(0, report_capacity - 1));
+            (void)write_report(report.get(), std::string_view(detail).substr(0, report_capacity - 1));
         } catch (...) {
             // The process exit status and durable journal remain available.
         }
@@ -1069,9 +953,9 @@ int run_pause_helper(std::string_view seconds, std::string_view lease_pipe,
 }
 
 struct PauseLease::Child {
-    OwnedHandle process;
-    OwnedHandle lease_write;
-    OwnedHandle report_read;
+    win32::Handle process;
+    win32::Handle lease_write;
+    win32::Handle report_read;
 
     Child() = default;
     Child(const Child&) = delete;
@@ -1079,18 +963,18 @@ struct PauseLease::Child {
 
     static std::unique_ptr<Child> launch(std::uint64_t seconds) {
         auto child = std::make_unique<Child>();
-        OwnedHandle lease_read;
-        OwnedHandle report_write;
+        win32::Handle lease_read;
+        win32::Handle report_write;
         create_helper_pipe(lease_read, child->lease_write);
         create_helper_pipe(child->report_read, report_write);
-        if (!SetHandleInformation(child->lease_write.handle, HANDLE_FLAG_INHERIT, 0) ||
-            !SetHandleInformation(child->report_read.handle, HANDLE_FLAG_INHERIT, 0)) {
+        if (!SetHandleInformation(child->lease_write.get(), HANDLE_FLAG_INHERIT, 0) ||
+            !SetHandleInformation(child->report_read.get(), HANDLE_FLAG_INHERIT, 0)) {
             throw last_error("SetHandleInformation(screensaver helper)");
         }
 
         // Only these pipe ends reach the child. An inherited MCP stream
         // could prevent the host from seeing EOF when the server dies.
-        std::array<HANDLE, 2> inherited{lease_read.handle, report_write.handle};
+        std::array<HANDLE, 2> inherited{lease_read.get(), report_write.get()};
         SIZE_T bytes = 0;
         InitializeProcThreadAttributeList(nullptr, 1, 0, &bytes);
         if (bytes == 0) {
@@ -1115,22 +999,22 @@ struct PauseLease::Child {
         startup.lpAttributeList = list;
         PROCESS_INFORMATION handles{};
         const auto executable = executable_path();
-        auto command = L"\"" + executable + L"\" " + widen(pause_helper_command) + L" " +
+        auto command = L"\"" + executable + L"\" " + wide(pause_helper_command) + L" " +
                        std::to_wstring(seconds) + L" " +
-                       std::to_wstring(reinterpret_cast<std::uintptr_t>(lease_read.handle)) + L" " +
-                       std::to_wstring(reinterpret_cast<std::uintptr_t>(report_write.handle));
+                       std::to_wstring(reinterpret_cast<std::uintptr_t>(lease_read.get())) + L" " +
+                       std::to_wstring(reinterpret_cast<std::uintptr_t>(report_write.get()));
         if (!CreateProcessW(executable.c_str(), command.data(), nullptr, nullptr, TRUE,
                             EXTENDED_STARTUPINFO_PRESENT | CREATE_NO_WINDOW, nullptr, nullptr,
                             &startup.StartupInfo, &handles)) {
             throw last_error("CreateProcessW(screensaver helper)");
         }
-        child->process.handle = handles.hProcess;
-        const OwnedHandle thread(handles.hThread);
+        child->process.reset(handles.hProcess);
+        const win32::Handle thread(handles.hThread);
         return child;
     }
 
     bool running() const {
-        const DWORD state = WaitForSingleObject(process.handle, 0);
+        const DWORD state = WaitForSingleObject(process.get(), 0);
         if (state == WAIT_FAILED) {
             throw last_error("WaitForSingleObject(screensaver helper)");
         }
@@ -1142,13 +1026,13 @@ struct PauseLease::Child {
         while (std::chrono::steady_clock::now() < deadline) {
             char first = 0;
             DWORD peeked = 0;
-            if (!PeekNamedPipe(report_read.handle, &first, 1, &peeked, nullptr, nullptr)) {
+            if (!PeekNamedPipe(report_read.get(), &first, 1, &peeked, nullptr, nullptr)) {
                 return false;
             }
             if (peeked != 0) {
                 return first == ready_byte && running();
             }
-            const DWORD state = WaitForSingleObject(process.handle, 25);
+            const DWORD state = WaitForSingleObject(process.get(), 25);
             if (state != WAIT_TIMEOUT) {
                 return false;
             }
@@ -1158,25 +1042,25 @@ struct PauseLease::Child {
 
     ~Child() noexcept {
         lease_write.reset(); // the worker owns no copy of the write end
-        if (!process.handle) {
+        if (!process) {
             return;
         }
-        const auto wait = WaitForSingleObject(process.handle, 5000);
+        const auto wait = WaitForSingleObject(process.get(), 5000);
         try {
             if (wait == WAIT_TIMEOUT) {
                 std::cerr << "pause helper is still restoring; recovery journal is preserved\n";
                 return;
             }
             DWORD code = 0;
-            if (wait == WAIT_OBJECT_0 && GetExitCodeProcess(process.handle, &code) && code == 0) {
+            if (wait == WAIT_OBJECT_0 && GetExitCodeProcess(process.get(), &code) && code == 0) {
                 return;
             }
             std::array<char, report_capacity> buffer{};
             DWORD available = 0;
             DWORD read = 0;
-            if (PeekNamedPipe(report_read.handle, nullptr, 0, nullptr, &available, nullptr) &&
+            if (PeekNamedPipe(report_read.get(), nullptr, 0, nullptr, &available, nullptr) &&
                 available > 0 &&
-                ReadFile(report_read.handle, buffer.data(), std::min(available, report_capacity),
+                ReadFile(report_read.get(), buffer.data(), std::min(available, report_capacity),
                          &read, nullptr) && read > 0) {
                 std::string_view detail(buffer.data(), read);
                 if (detail.front() == ready_byte) {

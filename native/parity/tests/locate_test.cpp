@@ -4,6 +4,7 @@
 // mcp/paste.rs and the clipboard helpers. Nothing here moves the mouse,
 // presses a key, changes focus or touches the real clipboard.
 
+#include "display.hpp"
 #include "image_file.hpp"
 #include "locate_test_stubs.hpp"
 #include "locate_tools.hpp"
@@ -12,27 +13,35 @@
 
 #include <autogui/backend.hpp>
 #include <autogui/clipboard.hpp>
+#include <autogui/diff.hpp>
+#include <autogui/fft_locate.hpp>
 #include <autogui/gui.hpp>
 #include <autogui/locate.hpp>
 #include <autogui/stop.hpp>
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
+#include <cmath>
+#include <complex>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <exception>
 #include <filesystem>
 #include <fstream>
 #include <functional>
 #include <iostream>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <random>
 #include <sstream>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -180,6 +189,544 @@ Screenshot blocks(std::initializer_list<std::pair<int, int>> where) {
 }
 
 const Screenshot blue10 = Screenshot::solid(10, 10, Rgb{0, 0, 255});
+
+// ---------------------------------------------------------------------------
+// Test-only oracle: the confidence and exact kernels of locate_tools.cpp at
+// v0.5.2 (commit 56bd09b), copied verbatim. The optimized kernels must return
+// exactly what these return (test_kernels_match_legacy).
+
+namespace legacy {
+
+constexpr std::uint64_t kDirectWorkload = 2'000'000;
+constexpr float kOverlapThreshold = 0.3F;
+
+[[nodiscard]] std::uint8_t luma(const std::uint8_t* p) noexcept {
+    return static_cast<std::uint8_t>((static_cast<std::uint32_t>(p[0]) * 299U +
+                                      static_cast<std::uint32_t>(p[1]) * 587U +
+                                      static_cast<std::uint32_t>(p[2]) * 114U) /
+                                     1000U);
+}
+
+[[nodiscard]] double channel_value(const Screenshot& image, std::size_t index, std::size_t channel,
+                                   bool gray) noexcept {
+    const std::uint8_t* p = &image.pixels()[index * 3];
+    return gray ? static_cast<double>(luma(p)) : static_cast<double>(p[channel]);
+}
+
+// Per-channel template statistics (confidence.rs `Template`).
+struct Template {
+    std::size_t channels{3};
+    bool gray{false};
+    std::vector<double> means;
+    std::vector<std::vector<double>> centered;
+    double variance{0.0};
+    bool flat{false};
+
+    Template(const Screenshot& needle, bool gray_mode)
+        : channels(gray_mode ? 1 : 3), gray(gray_mode) {
+        const std::size_t count = static_cast<std::size_t>(needle.width()) * needle.height();
+        for (std::size_t channel = 0; channel < channels; ++channel) {
+            double mean = 0.0;
+            for (std::size_t i = 0; i < count; ++i) {
+                mean += channel_value(needle, i, channel, gray);
+            }
+            mean /= static_cast<double>(count);
+            std::vector<double> plane(count);
+            for (std::size_t i = 0; i < count; ++i) {
+                plane[i] = channel_value(needle, i, channel, gray) - mean;
+                variance += plane[i] * plane[i];
+            }
+            means.push_back(mean);
+            centered.push_back(std::move(plane));
+        }
+        flat = variance <= 1e-9;
+    }
+
+    [[nodiscard]] double score_at(const Screenshot& hay, const Screenshot& needle, std::size_t x,
+                                  std::size_t y) const {
+        const auto count = static_cast<std::uint64_t>(needle.width()) * needle.height();
+        double covariance = 0.0;
+        double patch_variance = 0.0;
+        double squared_error = 0.0;
+        const std::size_t nw = needle.width();
+        for (std::size_t channel = 0; channel < channels; ++channel) {
+            std::uint64_t sum = 0;
+            std::uint64_t square_sum = 0;
+            for (std::size_t ny = 0; ny < needle.height(); ++ny) {
+                for (std::size_t nx = 0; nx < nw; ++nx) {
+                    const std::size_t i = ny * nw + nx;
+                    const double h =
+                        channel_value(hay, (y + ny) * hay.width() + x + nx, channel, gray);
+                    const double n = centered[channel][i];
+                    covariance += (h - means[channel]) * n;
+                    sum += static_cast<std::uint64_t>(h);
+                    square_sum += static_cast<std::uint64_t>(h * h);
+                    const double diff = h - n - means[channel];
+                    squared_error += diff * diff;
+                }
+            }
+            const std::uint64_t numerator = square_sum * count - sum * sum;
+            patch_variance += static_cast<double>(numerator) / static_cast<double>(count);
+        }
+        if (flat) {
+            // A constant template has no normalized correlation: compare colour
+            // distance instead of accepting every constant patch.
+            return 1.0 - std::sqrt(squared_error / (static_cast<double>(count) *
+                                                    static_cast<double>(channels))) /
+                             255.0;
+        }
+        if (patch_variance <= 1e-9) {
+            return 0.0;
+        }
+        return std::clamp(covariance / std::sqrt(variance * patch_variance), -1.0, 1.0);
+    }
+};
+
+struct Candidate {
+    Rect rect;
+    double score;
+};
+
+[[nodiscard]] std::vector<Rect> ranked(std::vector<Candidate> candidates,
+                                       const LocateCheck& check) {
+    if (check) {
+        check();
+    }
+    std::sort(candidates.begin(), candidates.end(), [](const Candidate& a, const Candidate& b) {
+        if (a.score != b.score) {
+            return a.score > b.score;
+        }
+        if (a.rect.top != b.rect.top) {
+            return a.rect.top < b.rect.top;
+        }
+        return a.rect.left < b.rect.left;
+    });
+    std::vector<Rect> rects;
+    rects.reserve(candidates.size());
+    for (const Candidate& candidate : candidates) {
+        rects.push_back(candidate.rect);
+    }
+    return suppress_overlap(std::move(rects), check);
+}
+
+// Flat templates over large searches: squared error from prefix sums.
+[[nodiscard]] std::vector<Candidate> flat_candidates(const Screenshot& hay, const Screenshot& needle,
+                                                     const Template& tpl, float threshold,
+                                                     const LocateCheck& check) {
+    const std::size_t hw = hay.width();
+    const std::size_t hh = hay.height();
+    const std::size_t nw = needle.width();
+    const std::size_t nh = needle.height();
+    const std::size_t stride = hw + 1;
+    std::vector<std::vector<std::uint64_t>> sums(tpl.channels);
+    std::vector<std::vector<std::uint64_t>> squares(tpl.channels);
+    std::vector<std::uint64_t> constant(tpl.channels);
+    for (std::size_t channel = 0; channel < tpl.channels; ++channel) {
+        constant[channel] = static_cast<std::uint64_t>(channel_value(needle, 0, channel, tpl.gray));
+        auto& s = sums[channel];
+        auto& q = squares[channel];
+        s.assign(stride * (hh + 1), 0);
+        q.assign(stride * (hh + 1), 0);
+        for (std::size_t y = 0; y < hh; ++y) {
+            if (y % 64 == 0 && check) {
+                check();
+            }
+            std::uint64_t row_sum = 0;
+            std::uint64_t row_square = 0;
+            for (std::size_t x = 0; x < hw; ++x) {
+                const auto v =
+                    static_cast<std::uint64_t>(channel_value(hay, y * hw + x, channel, tpl.gray));
+                row_sum += v;
+                row_square += v * v;
+                s[(y + 1) * stride + x + 1] = s[y * stride + x + 1] + row_sum;
+                q[(y + 1) * stride + x + 1] = q[y * stride + x + 1] + row_square;
+            }
+        }
+    }
+    const auto window = [&](const std::vector<std::uint64_t>& t, std::size_t x, std::size_t y) {
+        return t[(y + nh) * stride + x + nw] + t[y * stride + x] - t[y * stride + x + nw] -
+               t[(y + nh) * stride + x];
+    };
+    const std::uint64_t count = static_cast<std::uint64_t>(nw) * nh;
+    const double scale = static_cast<double>(count) * static_cast<double>(tpl.channels);
+    std::vector<Candidate> found;
+    for (std::size_t y = 0; y + nh <= hh; ++y) {
+        if (y % 16 == 0 && check) {
+            check();
+        }
+        for (std::size_t x = 0; x + nw <= hw; ++x) {
+            // Squared error is non-negative; unsigned arithmetic stays exact
+            // because q + n*v^2 >= 2*v*s for every window.
+            double error = 0.0;
+            for (std::size_t channel = 0; channel < tpl.channels; ++channel) {
+                const std::uint64_t s = window(sums[channel], x, y);
+                const std::uint64_t q = window(squares[channel], x, y);
+                const std::uint64_t v = constant[channel];
+                error += static_cast<double>(q + count * v * v - 2 * v * s);
+            }
+            const double score = std::clamp(1.0 - std::sqrt(error / scale) / 255.0, -1.0, 1.0);
+            if (score + 1e-12 >= static_cast<double>(threshold)) {
+                found.push_back({Rect{static_cast<std::int32_t>(x), static_cast<std::int32_t>(y),
+                                      static_cast<std::int32_t>(nw), static_cast<std::int32_t>(nh)},
+                                 score});
+            }
+        }
+    }
+    return found;
+}
+
+// Normalized cross-correlation of large searches: tiled FFT correlation (the
+// cross term) with exact integer patch statistics from prefix sums, every
+// accepted window verified by the direct scorer. Mirrors confidence.rs
+// (tiled_correlation + window_statistics + score_at). The calling thread
+// polls `check` while worker threads process tiles.
+[[nodiscard]] std::vector<Candidate> fft_candidates(const Screenshot& hay, const Screenshot& needle,
+                                                    const Template& tpl, float threshold,
+                                                    const LocateCheck& check) {
+    using Complex = std::complex<double>;
+    const std::size_t hw = hay.width();
+    const std::size_t hh = hay.height();
+    const std::size_t nw = needle.width();
+    const std::size_t nh = needle.height();
+    const std::size_t columns = hw - nw + 1;
+    const std::size_t rows = hh - nh + 1;
+    std::size_t side = autogui::next_pow2(std::max<std::size_t>(256, 2 * std::max(nw, nh)));
+    const std::size_t hay_side = autogui::next_pow2(std::max(hw, hh));
+    side = std::min(side, hay_side);
+    const std::size_t step_x = side - nw + 1;
+    const std::size_t step_y = side - nh + 1;
+
+    // Prefix sums of every channel: exact patch sum and sum of squares.
+    const std::size_t stride = hw + 1;
+    std::vector<std::vector<std::uint64_t>> sums(tpl.channels);
+    std::vector<std::vector<std::uint64_t>> squares(tpl.channels);
+    for (std::size_t channel = 0; channel < tpl.channels; ++channel) {
+        auto& s = sums[channel];
+        auto& q = squares[channel];
+        s.assign(stride * (hh + 1), 0);
+        q.assign(stride * (hh + 1), 0);
+        for (std::size_t y = 0; y < hh; ++y) {
+            if (y % 64 == 0 && check) {
+                check();
+            }
+            std::uint64_t row_sum = 0;
+            std::uint64_t row_square = 0;
+            for (std::size_t x = 0; x < hw; ++x) {
+                const auto v = static_cast<std::uint64_t>(channel_value(hay, y * hw + x, channel, tpl.gray));
+                row_sum += v;
+                row_square += v * v;
+                s[(y + 1) * stride + x + 1] = s[y * stride + x + 1] + row_sum;
+                q[(y + 1) * stride + x + 1] = q[y * stride + x + 1] + row_square;
+            }
+        }
+    }
+    const auto window = [&](const std::vector<std::uint64_t>& t, std::size_t x, std::size_t y) {
+        return t[(y + nh) * stride + x + nw] + t[y * stride + x] - t[y * stride + x + nw] -
+               t[(y + nh) * stride + x];
+    };
+    const std::uint64_t count = static_cast<std::uint64_t>(nw) * nh;
+
+    // Conjugated spectra of the zero-padded, mean-subtracted template.
+    std::vector<std::vector<Complex>> spectra(tpl.channels, std::vector<Complex>(side * side));
+    for (std::size_t channel = 0; channel < tpl.channels; ++channel) {
+        auto& spectrum = spectra[channel];
+        for (std::size_t y = 0; y < nh; ++y) {
+            for (std::size_t x = 0; x < nw; ++x) {
+                spectrum[y * side + x] = Complex(tpl.centered[channel][y * nw + x], 0.0);
+            }
+        }
+        autogui::fft_2d(spectrum, side, side, false);
+        for (Complex& value : spectrum) {
+            value = std::conj(value);
+        }
+        if (check) {
+            check();
+        }
+    }
+
+    std::vector<std::pair<std::size_t, std::size_t>> tiles;
+    for (std::size_t ty = 0; ty < rows; ty += step_y) {
+        for (std::size_t tx = 0; tx < columns; tx += step_x) {
+            tiles.emplace_back(tx, ty);
+        }
+    }
+    const double wanted = static_cast<double>(threshold);
+    std::atomic<std::size_t> next_tile{0};
+    std::atomic<std::size_t> finished{0};
+    std::atomic<bool> abort{false};
+    std::mutex mutex;
+    std::vector<Candidate> found;
+    std::exception_ptr failure;
+
+    const auto work = [&] {
+        std::vector<Complex> accumulator(side * side);
+        std::vector<Complex> tile(side * side);
+        std::vector<Candidate> local;
+        try {
+            for (;;) {
+                const std::size_t index = next_tile.fetch_add(1);
+                if (index >= tiles.size() || abort.load()) {
+                    break;
+                }
+                const auto [tx, ty] = tiles[index];
+                std::fill(accumulator.begin(), accumulator.end(), Complex{});
+                for (std::size_t channel = 0; channel < tpl.channels; ++channel) {
+                    for (std::size_t y = 0; y < side; ++y) {
+                        for (std::size_t x = 0; x < side; ++x) {
+                            const std::size_t gx = tx + x;
+                            const std::size_t gy = ty + y;
+                            tile[y * side + x] =
+                                gx < hw && gy < hh
+                                    ? Complex(channel_value(hay, gy * hw + gx, channel, tpl.gray), 0.0)
+                                    : Complex{};
+                        }
+                    }
+                    autogui::fft_2d(tile, side, side, false);
+                    const auto& spectrum = spectra[channel];
+                    for (std::size_t i = 0; i < tile.size(); ++i) {
+                        accumulator[i] += tile[i] * spectrum[i];
+                    }
+                }
+                autogui::fft_2d(accumulator, side, side, true);
+                const std::size_t span_x = std::min(step_x, columns - tx);
+                const std::size_t span_y = std::min(step_y, rows - ty);
+                for (std::size_t oy = 0; oy < span_y; ++oy) {
+                    for (std::size_t ox = 0; ox < span_x; ++ox) {
+                        const std::size_t x = tx + ox;
+                        const std::size_t y = ty + oy;
+                        double patch_variance = 0.0;
+                        for (std::size_t channel = 0; channel < tpl.channels; ++channel) {
+                            const std::uint64_t s = window(sums[channel], x, y);
+                            const std::uint64_t q = window(squares[channel], x, y);
+                            patch_variance += static_cast<double>(q * count - s * s) /
+                                              static_cast<double>(count);
+                        }
+                        const double cross = accumulator[oy * side + ox].real();
+                        const double approximate =
+                            patch_variance > 1e-9 ? cross / std::sqrt(tpl.variance * patch_variance) : 0.0;
+                        // FFT only proposes candidates; the direct score decides.
+                        if (approximate + 1e-8 >= wanted) {
+                            const double score = tpl.score_at(hay, needle, x, y);
+                            if (score + 1e-12 >= wanted) {
+                                local.push_back({Rect{static_cast<std::int32_t>(x),
+                                                      static_cast<std::int32_t>(y),
+                                                      static_cast<std::int32_t>(nw),
+                                                      static_cast<std::int32_t>(nh)},
+                                                 score});
+                            }
+                        }
+                    }
+                }
+            }
+        } catch (...) {
+            const std::lock_guard<std::mutex> lock(mutex);
+            if (!failure) {
+                failure = std::current_exception();
+            }
+            abort.store(true);
+        }
+        {
+            const std::lock_guard<std::mutex> lock(mutex);
+            found.insert(found.end(), local.begin(), local.end());
+        }
+        finished.fetch_add(1);
+    };
+
+    const std::size_t workers = std::clamp<std::size_t>(std::thread::hardware_concurrency(), 1, 16);
+    const std::size_t spawn = std::min(workers, tiles.size());
+    {
+        std::vector<std::jthread> pool;
+        pool.reserve(spawn);
+        for (std::size_t i = 0; i < spawn; ++i) {
+            pool.emplace_back(work);
+        }
+        try {
+            while (finished.load() < spawn) {
+                if (check) {
+                    check();
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(2));
+            }
+        } catch (...) {
+            abort.store(true);
+            throw; // the jthreads join while unwinding
+        }
+    }
+    if (failure) {
+        std::rethrow_exception(failure);
+    }
+    return found;
+}
+
+[[nodiscard]] float iou(const Rect& a, const Rect& b) {
+    const auto overlap = intersect(a, b);
+    if (!overlap) {
+        return 0.0F;
+    }
+    const float area_a =
+        std::max(static_cast<float>(a.width) * static_cast<float>(a.height), 1.0F);
+    const float area_b =
+        std::max(static_cast<float>(b.width) * static_cast<float>(b.height), 1.0F);
+    const float inter = static_cast<float>(overlap->width) * static_cast<float>(overlap->height);
+    return inter / (area_a + area_b - inter);
+}
+
+std::vector<Rect> scan_exact(const Screenshot& haystack, const Screenshot& needle, bool grayscale,
+                             const LocateCheck& check, bool stop_when_ambiguous) {
+    const std::size_t hw = haystack.width();
+    const std::size_t nw = needle.width();
+    const std::size_t nh = needle.height();
+    if (nw == 0 || nh == 0 || nw > hw || nh > haystack.height()) {
+        return {};
+    }
+    const std::size_t channels = grayscale ? 1 : 3;
+    // RGB already has the required layout. Only grayscale needs a new plane.
+    const auto luma_plane = [](const Screenshot& image) {
+        std::vector<std::uint8_t> out(image.pixels().size() / 3);
+        for (std::size_t i = 0; i < out.size(); ++i) {
+            out[i] = luma(&image.pixels()[i * 3]);
+        }
+        return out;
+    };
+    const auto gray_hay = grayscale ? luma_plane(haystack) : std::vector<std::uint8_t>{};
+    const auto gray_needle = grayscale ? luma_plane(needle) : std::vector<std::uint8_t>{};
+    const auto& hay_plane = grayscale ? gray_hay : haystack.pixels();
+    const auto& needle_plane = grayscale ? gray_needle : needle.pixels();
+    const auto key = [&](const std::vector<std::uint8_t>& p, std::size_t pixel) {
+        std::uint32_t k = 0;
+        for (std::size_t c = 0; c < channels; ++c) {
+            k |= static_cast<std::uint32_t>(p[pixel * channels + c]) << (8 * c);
+        }
+        return k;
+    };
+    // The anchor is the needle's rarest pixel (first one on ties).
+    std::map<std::uint32_t, std::size_t> frequencies;
+    for (std::size_t i = 0; i < nw * nh; ++i) {
+        ++frequencies[key(needle_plane, i)];
+    }
+    std::size_t anchor = 0;
+    std::size_t rarest = frequencies[key(needle_plane, 0)];
+    for (std::size_t i = 1; i < nw * nh; ++i) {
+        const std::size_t count = frequencies[key(needle_plane, i)];
+        if (count < rarest) {
+            rarest = count;
+            anchor = i;
+        }
+    }
+    const std::size_t anchor_x = anchor % nw;
+    const std::size_t anchor_y = anchor / nw;
+    const std::uint32_t anchor_key = key(needle_plane, anchor);
+    const std::size_t columns = hw - nw + 1;
+    const std::size_t rows = haystack.height() - nh + 1;
+    const std::size_t hay_stride = hw * channels;
+    const std::size_t needle_stride = nw * channels;
+    std::vector<Rect> hits;
+    for (std::size_t y = 0; y < rows && (!stop_when_ambiguous || hits.size() < 2); ++y) {
+        if (y % 16 == 0 && check) {
+            check();
+        }
+        for (std::size_t x = 0; x < columns; ++x) {
+            if (key(hay_plane, (y + anchor_y) * hw + x + anchor_x) != anchor_key) {
+                continue;
+            }
+            bool same = true;
+            for (std::size_t n = 0; n < nh && same; ++n) {
+                const std::size_t ny = (anchor_y + n) % nh;
+                same = std::equal(needle_plane.begin() + static_cast<std::ptrdiff_t>(ny * needle_stride),
+                                  needle_plane.begin() + static_cast<std::ptrdiff_t>((ny + 1) * needle_stride),
+                                  hay_plane.begin() +
+                                      static_cast<std::ptrdiff_t>((y + ny) * hay_stride + x * channels));
+            }
+            if (!same) {
+                continue;
+            }
+            const Rect hit{static_cast<std::int32_t>(x), static_cast<std::int32_t>(y),
+                           static_cast<std::int32_t>(nw), static_cast<std::int32_t>(nh)};
+            // Exact hits have equal scores. The first survives in raster order,
+            // so the first hit it does not suppress settles ambiguity.
+            if (stop_when_ambiguous && !hits.empty() && iou(hits.front(), hit) > kOverlapThreshold) {
+                continue;
+            }
+            hits.push_back(hit);
+            if (stop_when_ambiguous && hits.size() == 2) {
+                break;
+            }
+        }
+    }
+    if (!stop_when_ambiguous) {
+        return suppress_overlap(std::move(hits), check);
+    }
+    if (!hits.empty() && check) {
+        check();
+    }
+    return hits;
+}
+
+std::vector<Rect> locate_matches_reference(const Screenshot& haystack, const Screenshot& needle,
+                                           bool grayscale, float threshold,
+                                           const LocateCheck& check) {
+    const Template tpl(needle, grayscale);
+    const std::size_t columns = haystack.width() - needle.width() + 1;
+    const std::size_t rows = haystack.height() - needle.height() + 1;
+    std::vector<Candidate> found;
+    if (tpl.flat && static_cast<std::uint64_t>(columns) * rows * needle.width() * needle.height() >
+                        kDirectWorkload) {
+        found = flat_candidates(haystack, needle, tpl, threshold, check);
+    } else {
+        for (std::size_t y = 0; y < rows; ++y) {
+            if (check) {
+                check();
+            }
+            for (std::size_t x = 0; x < columns; ++x) {
+                const double score = tpl.score_at(haystack, needle, x, y);
+                if (score + 1e-12 >= static_cast<double>(threshold)) {
+                    found.push_back({Rect{static_cast<std::int32_t>(x),
+                                          static_cast<std::int32_t>(y),
+                                          static_cast<std::int32_t>(needle.width()),
+                                          static_cast<std::int32_t>(needle.height())},
+                                     score});
+                }
+            }
+        }
+    }
+    return ranked(std::move(found), check);
+}
+
+std::vector<Rect> find_matches(const Screenshot& haystack, const Screenshot& needle,
+                              std::optional<float> confidence, const LocateCheck& check,
+                              bool stop_when_ambiguous) {
+    if (needle.width() == 0 || needle.height() == 0 || haystack.width() == 0 ||
+        haystack.height() == 0) {
+        throw Error(ErrorCode::InvalidArgument, "image dimensions must be positive");
+    }
+    if (confidence && !(*confidence >= 0.0F && *confidence <= 1.0F)) {
+        throw Error(ErrorCode::InvalidArgument, "confidence must be 0.0..=1.0");
+    }
+    if (check) {
+        check();
+    }
+    if (needle.width() > haystack.width() || needle.height() > haystack.height()) {
+        throw Error(ErrorCode::InvalidArgument, "needle larger than search region");
+    }
+    if (!confidence) {
+        return scan_exact(haystack, needle, false, check, stop_when_ambiguous);
+    }
+    const std::uint64_t columns = haystack.width() - needle.width() + 1;
+    const std::uint64_t rows = haystack.height() - needle.height() + 1;
+    const std::uint64_t workload = columns * rows * needle.width() * needle.height() * 3;
+    const Template tpl(needle, false);
+    // Same strategy as confidence.rs: small searches use the direct scorer, flat
+    // templates compare colour distance (prefix sums), the rest runs the tiled
+    // FFT correlation. The SDK matcher is not used: it accepts flat templates
+    // of a different colour, rejects confidence 0 and is several seconds slow on
+    // a full-HD window.
+    if (workload <= kDirectWorkload || tpl.flat) {
+        return locate_matches_reference(haystack, needle, false, *confidence, check);
+    }
+    return ranked(fft_candidates(haystack, needle, tpl, *confidence, check), check);
+}
+
+} // namespace legacy
 
 // ---------------------------------------------------------------------------
 // locate.rs and tests/locate_synthetic.rs
@@ -568,6 +1115,450 @@ struct FakeDesktop {
     }
 };
 
+// ---------------------------------------------------------------------------
+// Differential test: the optimized kernels against the legacy oracle on
+// generated scenes. Every comparison is of the complete observable result:
+// the ranked rectangles, or the error code and message.
+
+std::string error_text(const Error& e) {
+    return "error " + std::to_string(static_cast<int>(e.code())) + " " + e.what();
+}
+
+template <typename Fn> std::string outcome_of(Fn&& fn) {
+    try {
+        return hits_text(fn());
+    } catch (const Error& e) {
+        return error_text(e);
+    }
+}
+
+// locate_target on a desktop showing `frame`, timeout 0.
+std::string target_outcome(const Screenshot& frame, const Screenshot& needle,
+                           std::optional<float> confidence) {
+    FakeDesktop desktop;
+    desktop.region = desktop.window =
+        Rect{0, 0, static_cast<std::int32_t>(frame.width()), static_cast<std::int32_t>(frame.height())};
+    desktop.frame = [&](int) { return frame; };
+    const TargetProbe probe = desktop.probe();
+    return outcome_of([&] {
+        const TargetHit hit = locate_target(probe, needle, confidence, std::chrono::seconds{0}, no_check);
+        return std::vector<Rect>{hit.found};
+    });
+}
+
+// The decision of the v0.5.2 locate_target over legacy::find_matches.
+std::string legacy_target_outcome(const Screenshot& frame, const Screenshot& needle,
+                                  std::optional<float> confidence) {
+    return outcome_of([&] {
+        const auto matches = legacy::find_matches(frame, needle, confidence, no_check, true);
+        if (matches.size() > 1) {
+            throw Error(ErrorCode::InvalidArgument, "multiple image matches; use a more distinctive template");
+        }
+        if (matches.empty()) {
+            throw Error(ErrorCode::ImageNotFound, "image not found");
+        }
+        return std::vector<Rect>{matches.front()};
+    });
+}
+
+using Rng = std::mt19937;
+
+int uniform(Rng& rng, int lo, int hi) { return std::uniform_int_distribution<int>(lo, hi)(rng); }
+
+std::uint8_t clamp_byte(int v) { return static_cast<std::uint8_t>(std::clamp(v, 0, 255)); }
+
+Rgb random_color(Rng& rng) {
+    return Rgb{clamp_byte(uniform(rng, 0, 255)), clamp_byte(uniform(rng, 0, 255)),
+               clamp_byte(uniform(rng, 0, 255))};
+}
+
+// Flat panels, frames and short strokes in a few colours: low-variance
+// windows, flat windows and many equal scores.
+Screenshot ui_scene(Rng& rng, std::uint32_t w, std::uint32_t h) {
+    Screenshot s = Screenshot::solid(w, h, uniform(rng, 0, 1) == 0 ? Rgb{236, 236, 236} : random_color(rng));
+    const std::array<Rgb, 4> palette{random_color(rng), random_color(rng), Rgb{20, 20, 20},
+                                     Rgb{255, 255, 255}};
+    const int iw = static_cast<int>(w);
+    const int ih = static_cast<int>(h);
+    const int rects = uniform(rng, 1, 14);
+    for (int r = 0; r < rects; ++r) {
+        const int x0 = uniform(rng, 0, iw - 1);
+        const int y0 = uniform(rng, 0, ih - 1);
+        const int rw = uniform(rng, 1, iw / 3 + 1);
+        const int rh = uniform(rng, 1, ih / 3 + 1);
+        const Rgb color = palette[static_cast<std::size_t>(uniform(rng, 0, 3))];
+        for (int y = y0; y < std::min(ih, y0 + rh); ++y) {
+            for (int x = x0; x < std::min(iw, x0 + rw); ++x) {
+                s.set_pixel(x, y, color);
+            }
+        }
+    }
+    const int strokes = uniform(rng, 0, iw * ih / 150);
+    for (int i = 0; i < strokes; ++i) {
+        int x = uniform(rng, 0, iw - 1);
+        int y = uniform(rng, 0, ih - 1);
+        const bool across = uniform(rng, 0, 1) == 0;
+        const Rgb color = palette[static_cast<std::size_t>(uniform(rng, 0, 3))];
+        for (int k = uniform(rng, 1, 6); k > 0 && x < iw && y < ih; --k) {
+            s.set_pixel(x, y, color);
+            (across ? x : y) += 1;
+        }
+    }
+    return s;
+}
+
+// Smooth ramps with a little noise: windows of small, nearly equal variance.
+Screenshot gradient_scene(Rng& rng, std::uint32_t w, std::uint32_t h) {
+    std::vector<std::uint8_t> pixels(static_cast<std::size_t>(w) * h * 3);
+    int base[3];
+    int ax[3];
+    int ay[3];
+    for (int c = 0; c < 3; ++c) {
+        base[c] = uniform(rng, 0, 255);
+        ax[c] = uniform(rng, -3, 3);
+        ay[c] = uniform(rng, -3, 3);
+    }
+    const int amplitude = uniform(rng, 0, 3);
+    for (std::uint32_t y = 0; y < h; ++y) {
+        for (std::uint32_t x = 0; x < w; ++x) {
+            for (int c = 0; c < 3; ++c) {
+                const int ramp = (base[c] + ax[c] * static_cast<int>(x) / 4 + ay[c] * static_cast<int>(y) / 4) & 511;
+                const int folded = ramp > 255 ? 511 - ramp : ramp;
+                pixels[(static_cast<std::size_t>(y) * w + x) * 3 + static_cast<std::size_t>(c)] =
+                    clamp_byte(folded + uniform(rng, -amplitude, amplitude));
+            }
+        }
+    }
+    return Screenshot(w, h, std::move(pixels));
+}
+
+Screenshot random_scene(Rng& rng, std::uint32_t w, std::uint32_t h) {
+    switch (uniform(rng, 0, 4)) {
+    case 0:
+        return noise(w, h, static_cast<std::uint32_t>(rng()) | 1U, 255);
+    case 1: // few levels: ties and flat windows
+        return noise(w, h, static_cast<std::uint32_t>(rng()) | 1U, static_cast<std::uint32_t>(uniform(rng, 2, 6)));
+    case 2:
+    case 3:
+        return ui_scene(rng, w, h);
+    default:
+        return gradient_scene(rng, w, h);
+    }
+}
+
+void perturb(Rng& rng, Screenshot& image, int pixels, int amplitude) {
+    for (int i = 0; i < pixels; ++i) {
+        const int x = uniform(rng, 0, static_cast<int>(image.width()) - 1);
+        const int y = uniform(rng, 0, static_cast<int>(image.height()) - 1);
+        const Rgb c = image.get_pixel(x, y);
+        image.set_pixel(x, y,
+                        Rgb{clamp_byte(c.r + uniform(rng, -amplitude, amplitude)),
+                            clamp_byte(c.g + uniform(rng, -amplitude, amplitude)),
+                            clamp_byte(c.b + uniform(rng, -amplitude, amplitude))});
+    }
+}
+
+// Largest |FFT correlation - direct covariance| / (255 sum|a|) over the first
+// tile of the legacy tiled FFT search: the rounding error that FftProposals
+// assumes stays far below 1e-6.
+double fft_error_ratio(const Screenshot& hay, const Screenshot& needle) {
+    using Complex = std::complex<double>;
+    const legacy::Template tpl(needle, false);
+    if (tpl.flat) {
+        return 0.0;
+    }
+    const std::size_t hw = hay.width();
+    const std::size_t hh = hay.height();
+    const std::size_t nw = needle.width();
+    const std::size_t nh = needle.height();
+    std::size_t side = autogui::next_pow2(std::max<std::size_t>(256, 2 * std::max(nw, nh)));
+    side = std::min(side, autogui::next_pow2(std::max<std::size_t>(hw, hh)));
+    std::vector<Complex> accumulator(side * side);
+    double magnitude = 0.0;
+    for (std::size_t c = 0; c < 3; ++c) {
+        std::vector<Complex> spectrum(side * side);
+        for (std::size_t i = 0; i < nw * nh; ++i) {
+            spectrum[(i / nw) * side + i % nw] = Complex(tpl.centered[c][i], 0.0);
+            magnitude += std::fabs(tpl.centered[c][i]);
+        }
+        autogui::fft_2d(spectrum, side, side, false);
+        std::vector<Complex> tile(side * side);
+        for (std::size_t y = 0; y < std::min(side, hh); ++y) {
+            for (std::size_t x = 0; x < std::min(side, hw); ++x) {
+                tile[y * side + x] = Complex(hay.pixels()[(y * hw + x) * 3 + c], 0.0);
+            }
+        }
+        autogui::fft_2d(tile, side, side, false);
+        for (std::size_t i = 0; i < tile.size(); ++i) {
+            accumulator[i] += tile[i] * std::conj(spectrum[i]);
+        }
+    }
+    autogui::fft_2d(accumulator, side, side, true);
+    const std::size_t span_x = std::min(side - nw + 1, hw - nw + 1);
+    const std::size_t span_y = std::min(side - nh + 1, hh - nh + 1);
+    const std::size_t step = std::max<std::size_t>(1, span_x * span_y / 1500);
+    double worst = 0.0;
+    for (std::size_t k = 0; k < span_x * span_y; k += step) {
+        const std::size_t ox = k % span_x;
+        const std::size_t oy = k / span_x;
+        long double direct = 0.0L;
+        for (std::size_t c = 0; c < 3; ++c) {
+            for (std::size_t i = 0; i < nw * nh; ++i) {
+                const std::size_t p = ((oy + i / nw) * hw + ox + i % nw) * 3 + c;
+                direct += (static_cast<long double>(hay.pixels()[p]) - tpl.means[c]) * tpl.centered[c][i];
+            }
+        }
+        worst = std::max(worst, static_cast<double>(std::fabs(accumulator[oy * side + ox].real() -
+                                                              static_cast<double>(direct))) /
+                                    (255.0 * magnitude));
+    }
+    return worst;
+}
+
+struct DifferentialStats {
+    int cases{0};
+    int comparisons{0};
+    int fft_cases{0};
+    double fft_error{0.0};
+};
+
+void compare_outcomes(DifferentialStats& stats, const std::string& label, const std::string& got,
+                      const std::string& want) {
+    ++stats.comparisons;
+    check_impl(got == want, label.c_str(), __FILE__, __LINE__);
+    if (got != want) {
+        std::cerr << "   new:    " << got.substr(0, 300) << "\n   legacy: " << want.substr(0, 300) << "\n";
+    }
+}
+
+// The float thresholds that straddle a score: the largest at or below it and
+// the next one up (within 0..1).
+std::vector<float> thresholds_around(double score) {
+    std::vector<float> out;
+    if (!(score >= 0.0 && score <= 1.0)) {
+        return out;
+    }
+    float below = static_cast<float>(score);
+    if (static_cast<double>(below) > score) {
+        below = std::nextafter(below, -1.0F);
+    }
+    out.push_back(below);
+    const float above = std::nextafter(below, 2.0F);
+    if (above <= 1.0F) {
+        out.push_back(above);
+    }
+    return out;
+}
+
+// Runs every public kernel on one scene and compares it with the oracle.
+// `direct_limit` caps the window * template work of the (slow) legacy direct
+// scorer; larger scenes compare the confidence path against the legacy FFT
+// search only.
+void differential_case(DifferentialStats& stats, const std::string& name, const Screenshot& hay,
+                       const Screenshot& needle, std::vector<float> thresholds,
+                       std::optional<std::pair<std::size_t, std::size_t>> probe_at,
+                       std::uint64_t direct_limit) {
+    ++stats.cases;
+    const bool fits = needle.width() <= hay.width() && needle.height() <= hay.height();
+    compare_outcomes(stats, name + " exact", outcome_of([&] { return locate_exact(hay, needle, false, no_check); }),
+                     outcome_of([&] { return legacy::scan_exact(hay, needle, false, no_check, false); }));
+    compare_outcomes(stats, name + " exact gray",
+                     outcome_of([&] { return locate_exact(hay, needle, true, no_check); }),
+                     outcome_of([&] { return legacy::scan_exact(hay, needle, true, no_check, false); }));
+    compare_outcomes(stats, name + " target exact", target_outcome(hay, needle, std::nullopt),
+                     legacy_target_outcome(hay, needle, std::nullopt));
+    std::vector<float> gray_thresholds = thresholds;
+    if (fits && probe_at) {
+        const auto [px, py] = *probe_at;
+        for (const float t : thresholds_around(legacy::Template(needle, false).score_at(hay, needle, px, py))) {
+            thresholds.push_back(t);
+        }
+        for (const float t : thresholds_around(legacy::Template(needle, true).score_at(hay, needle, px, py))) {
+            gray_thresholds.push_back(t);
+        }
+    }
+    const std::uint64_t direct_work =
+        fits ? static_cast<std::uint64_t>(hay.width() - needle.width() + 1) * (hay.height() - needle.height() + 1) *
+                   needle.width() * needle.height()
+             : 0;
+    for (const float t : thresholds) {
+        const std::string at = " @" + std::to_string(t);
+        compare_outcomes(stats, name + " confidence" + at,
+                         outcome_of([&] { return locate_matches(hay, needle, t, no_check); }),
+                         outcome_of([&] { return legacy::find_matches(hay, needle, t, no_check, false); }));
+        compare_outcomes(stats, name + " target" + at, target_outcome(hay, needle, t),
+                         legacy_target_outcome(hay, needle, t));
+        if (fits && direct_work * 3 <= direct_limit) {
+            compare_outcomes(
+                stats, name + " reference" + at,
+                outcome_of([&] { return locate_matches_reference(hay, needle, false, t, no_check); }),
+                outcome_of([&] { return legacy::locate_matches_reference(hay, needle, false, t, no_check); }));
+        }
+    }
+    if (fits && direct_work <= direct_limit) {
+        for (const float t : gray_thresholds) {
+            const std::string at = " @" + std::to_string(t);
+            compare_outcomes(
+                stats, name + " reference gray" + at,
+                outcome_of([&] { return locate_matches_reference(hay, needle, true, t, no_check); }),
+                outcome_of([&] { return legacy::locate_matches_reference(hay, needle, true, t, no_check); }));
+        }
+    }
+    if (fits && direct_work * 3 > 2'000'000 && !legacy::Template(needle, false).flat) {
+        ++stats.fft_cases;
+        stats.fft_error = std::max(stats.fft_error, fft_error_ratio(hay, needle));
+    }
+}
+
+void random_differential_case(DifferentialStats& stats, Rng& rng, int index, std::uint32_t max_width,
+                              std::uint32_t max_height, std::uint64_t direct_limit) {
+    const auto w = static_cast<std::uint32_t>(uniform(rng, 8, static_cast<int>(max_width)));
+    const auto h = static_cast<std::uint32_t>(uniform(rng, 8, static_cast<int>(max_height)));
+    Screenshot hay = random_scene(rng, w, h);
+    const int nw = uniform(rng, 1, std::min(64, static_cast<int>(w)));
+    const int nh = uniform(rng, 1, std::min(48, static_cast<int>(h)));
+    const int columns = static_cast<int>(w) - nw + 1;
+    const int rows = static_cast<int>(h) - nh + 1;
+    // Where the template comes from: anywhere, or at an edge.
+    int x = uniform(rng, 0, columns - 1);
+    int y = uniform(rng, 0, rows - 1);
+    if (uniform(rng, 0, 3) == 0) {
+        x = uniform(rng, 0, 1) == 0 ? 0 : columns - 1;
+        y = uniform(rng, 0, 1) == 0 ? 0 : rows - 1;
+    }
+    Screenshot needle = hay.region(Rect{x, y, nw, nh});
+    std::string kind;
+    switch (uniform(rng, 0, 6)) {
+    case 0:
+        kind = "copy";
+        break;
+    case 1: // equal copies elsewhere: ties broken by position
+        kind = "ties";
+        for (int copies = uniform(rng, 1, 4); copies > 0; --copies) {
+            plant(hay, needle, uniform(rng, 0, columns - 1), uniform(rng, 0, rows - 1));
+        }
+        plant(hay, needle, x, y);
+        break;
+    case 2:
+    case 3: // a near copy: scores just under 1 around the source
+        kind = "near";
+        perturb(rng, needle, uniform(rng, 1, nw * nh / 4 + 1), uniform(rng, 1, 40));
+        break;
+    case 4: // absent
+        kind = "absent";
+        needle = random_scene(rng, static_cast<std::uint32_t>(nw), static_cast<std::uint32_t>(nh));
+        break;
+    case 5: // flat
+        kind = "flat";
+        needle = Screenshot::solid(static_cast<std::uint32_t>(nw), static_cast<std::uint32_t>(nh),
+                                   uniform(rng, 0, 1) == 0 ? hay.get_pixel(x, y) : random_color(rng));
+        break;
+    default: // planted near copy in a different scene
+        kind = "planted";
+        perturb(rng, needle, uniform(rng, 0, 3), uniform(rng, 1, 8));
+        hay = random_scene(rng, w, h);
+        plant(hay, needle, x, y);
+        break;
+    }
+    static constexpr std::array<float, 9> kFixed{0.0F, 0.3F, 0.5F, 0.7F, 0.8F, 0.9F, 0.95F, 0.99F, 1.0F};
+    std::vector<float> thresholds;
+    for (int k = uniform(rng, 1, 3); k > 0; --k) {
+        thresholds.push_back(kFixed[static_cast<std::size_t>(uniform(rng, 0, static_cast<int>(kFixed.size()) - 1))]);
+    }
+    const std::string name = "random#" + std::to_string(index) + " " + kind + " " + std::to_string(w) + "x" +
+                             std::to_string(h) + " needle " + std::to_string(nw) + "x" + std::to_string(nh);
+    differential_case(stats, name, hay, needle, thresholds,
+                      std::pair<std::size_t, std::size_t>{static_cast<std::size_t>(x), static_cast<std::size_t>(y)},
+                      direct_limit);
+}
+
+void test_kernels_match_legacy(int random_cases, std::uint32_t seed, bool large) {
+    DifferentialStats stats;
+    Rng rng(seed);
+    const std::uint64_t direct_limit = large ? 400'000'000 : 20'000'000;
+    // Fixed scenes: the benchmark fixtures, the template-size limit of the
+    // exact search and the fallback above it, and searches over budget.
+    {
+        auto dialog = noise(640, 360, 53, 255);
+        const auto button = noise(20, 16, 71, 255);
+        plant(dialog, button, 480, 280);
+        differential_case(stats, "benchmark dialog", dialog, button, {0.0F, 0.3F, 0.5F, 0.8F, 0.95F, 0.99F, 1.0F},
+                          std::pair<std::size_t, std::size_t>{480, 280}, direct_limit);
+        Screenshot near = button;
+        perturb(rng, near, 30, 25);
+        differential_case(stats, "benchmark dialog near", dialog, near, {0.5F, 0.8F, 0.9F, 0.95F},
+                          std::pair<std::size_t, std::size_t>{480, 280}, direct_limit);
+        differential_case(stats, "benchmark dialog absent", dialog, noise(20, 16, 5, 255), {0.3F, 0.5F, 0.95F},
+                          std::nullopt, direct_limit);
+        auto ui = ui_scene(rng, 640, 360);
+        const auto control = ui.region(Rect{300, 200, 40, 22});
+        differential_case(stats, "ui control", ui, control, {0.5F, 0.8F, 0.9F, 0.95F, 0.99F, 1.0F},
+                          std::pair<std::size_t, std::size_t>{300, 200}, direct_limit);
+    }
+    {
+        Screenshot hay = noise(300, 290, 61, 255);
+        const Screenshot at_limit = hay.region(Rect{20, 25, 256, 256}); // 65536 pixels: exact search
+        differential_case(stats, "template at size limit", hay, at_limit, {0.5F, 0.95F, 1.0F},
+                          std::pair<std::size_t, std::size_t>{20, 25}, direct_limit);
+        const Screenshot over = hay.region(Rect{20, 25, 257, 256}); // FFT search or direct loop
+        differential_case(stats, "template over size limit", hay, over, {0.5F, 0.95F, 1.0F},
+                          std::pair<std::size_t, std::size_t>{20, 25}, direct_limit);
+    }
+    if (large) {
+        auto desktop = noise(1920, 1080, 73, 255);
+        const auto icon = noise(36, 28, 13, 255);
+        plant(desktop, icon, 1450, 850);
+        differential_case(stats, "full-HD icon", desktop, icon, {0.3F, 0.8F, 0.95F, 1.0F},
+                          std::pair<std::size_t, std::size_t>{1450, 850}, direct_limit);
+        auto screen = ui_scene(rng, 1920, 1080);
+        const auto widget = screen.region(Rect{900, 500, 48, 30});
+        differential_case(stats, "full-HD ui widget", screen, widget, {0.5F, 0.9F, 0.99F},
+                          std::pair<std::size_t, std::size_t>{900, 500}, direct_limit);
+    }
+    for (int i = 0; i < random_cases; ++i) {
+        const bool big = large && i % 10 == 0;
+        random_differential_case(stats, rng, i, big ? 1280 : 320, big ? 720 : 220, direct_limit);
+    }
+    std::cout << "differential cases: " << stats.cases << ", comparisons: " << stats.comparisons
+              << ", FFT-path cases: " << stats.fft_cases << ", max FFT error / (255 sum|a|): " << stats.fft_error
+              << '\n';
+    // FftProposals treats FFT rounding below 1e-6 * 255 sum|a| as certain.
+    CHECK(stats.fft_error < 1e-9);
+}
+
+// The search threads: an interrupted search leaves them usable, and
+// concurrent searches (one leases the helpers) agree with the oracle.
+void test_search_threads() {
+    auto dialog = noise(640, 360, 53, 255);
+    const auto button = noise(20, 16, 71, 255);
+    plant(dialog, button, 480, 280);
+    const std::string want = outcome_of([&] { return legacy::find_matches(dialog, button, 0.95F, no_check, false); });
+    for (int stop_at = 1; stop_at <= 3; ++stop_at) {
+        int calls = 0;
+        const Thrown thrown = catch_error([&] {
+            (void)locate_matches(dialog, button, 0.95F, [&] {
+                if (++calls == stop_at) {
+                    throw Error(ErrorCode::FailSafe, "fail-safe");
+                }
+            });
+        });
+        CHECK(thrown.threw && thrown.code == ErrorCode::FailSafe);
+        CHECK(outcome_of([&] { return locate_matches(dialog, button, 0.95F, no_check); }) == want);
+    }
+    std::vector<std::string> got(6);
+    {
+        std::vector<std::jthread> threads;
+        for (std::size_t i = 0; i < got.size(); ++i) {
+            threads.emplace_back([&, i] {
+                got[i] = outcome_of([&] { return locate_matches(dialog, button, 0.95F, no_check); });
+            });
+        }
+    }
+    for (const auto& g : got) {
+        CHECK(g == want);
+    }
+}
+
 int benchmark_locate_target() {
     using Clock = std::chrono::steady_clock;
     constexpr std::size_t warmups = 2;
@@ -618,6 +1609,124 @@ int benchmark_locate_target() {
     const auto button = noise(20, 16, 71, 255);
     plant(dialog, button, 480, 280);
     measure("confidence_unique_button", dialog, button, 0.95F, Rect{480, 280, 20, 16}, std::nullopt);
+
+    // Kernels alone (no capture copy): the optimized kernel and the v0.5.2
+    // oracle, alternating sample by sample in this process, same results.
+    const auto stats = [](std::vector<double> t) {
+        std::sort(t.begin(), t.end());
+        return std::pair<double, double>{t[t.size() / 2], t[(t.size() * 95 + 99) / 100 - 1]};
+    };
+    const auto paired = [&](std::string_view name, const std::function<std::string()>& fresh,
+                            const std::function<std::string()>& old) {
+        std::vector<double> fresh_times;
+        std::vector<double> old_times;
+        for (std::size_t i = 0; i < warmups + samples; ++i) {
+            std::string results[2];
+            for (std::size_t k = 0; k < 2; ++k) {
+                const bool run_old = (i + k) % 2 == 1;
+                const auto start = Clock::now();
+                results[run_old ? 1 : 0] = run_old ? old() : fresh();
+                const std::chrono::duration<double, std::milli> elapsed = Clock::now() - start;
+                if (i >= warmups) {
+                    (run_old ? old_times : fresh_times).push_back(elapsed.count());
+                }
+            }
+            check_impl(results[0] == results[1], (std::string(name) + " same result").c_str(), __FILE__, __LINE__);
+        }
+        const auto [fresh_median, fresh_p95] = stats(fresh_times);
+        const auto [old_median, old_p95] = stats(old_times);
+        std::cout << "kernel_" << name << " samples=" << fresh_times.size() << " median_ms=" << fresh_median
+                  << " p95_ms=" << fresh_p95 << " legacy_median_ms=" << old_median
+                  << " legacy_p95_ms=" << old_p95 << " speedup=" << old_median / fresh_median << '\n';
+    };
+    const auto confidence_pair = [&](std::string_view name, const Screenshot& hay, const Screenshot& needle,
+                                     float confidence) {
+        paired(
+            name, [&] { return outcome_of([&] { return locate_matches(hay, needle, confidence, no_check); }); },
+            [&] { return outcome_of([&] { return legacy::find_matches(hay, needle, confidence, no_check, false); }); });
+    };
+    const auto exact_pair = [&](std::string_view name, const Screenshot& hay, const Screenshot& needle) {
+        paired(
+            name, [&] { return outcome_of([&] { return locate_exact(hay, needle, false, no_check); }); },
+            [&] { return outcome_of([&] { return legacy::scan_exact(hay, needle, false, no_check, false); }); });
+    };
+    confidence_pair("confidence_640x360_button_0.95", dialog, button, 0.95F);
+    confidence_pair("confidence_640x360_button_0.80", dialog, button, 0.8F);
+    confidence_pair("confidence_640x360_button_0.50", dialog, button, 0.5F);
+    Screenshot worn = button;
+    Rng rng(7);
+    perturb(rng, worn, 40, 30);
+    confidence_pair("confidence_640x360_worn_button_0.90", dialog, worn, 0.9F);
+    auto ui = ui_scene(rng, 640, 360);
+    confidence_pair("confidence_640x360_ui_control_0.95", ui, ui.region(Rect{300, 200, 40, 22}), 0.95F);
+    confidence_pair("confidence_1920x1080_icon_0.95", desktop, icon, 0.95F);
+    exact_pair("exact_1920x1080_unique_icon", desktop, icon);
+    exact_pair("exact_1920x1080_absent_icon", noise(1920, 1080, 73, 255), icon);
+    // The floor of the locate_target cases above: one copy of the frame.
+    std::vector<double> copies;
+    for (std::size_t i = 0; i < warmups + samples; ++i) {
+        const auto start = Clock::now();
+        const Screenshot copy = desktop;
+        const std::chrono::duration<double, std::milli> elapsed = Clock::now() - start;
+        CHECK(copy.width() == 1920);
+        if (i >= warmups) {
+            copies.push_back(elapsed.count());
+        }
+    }
+    const auto [copy_median, copy_p95] = stats(copies);
+    std::cout << "frame_copy_1920x1080 samples=" << copies.size() << " median_ms=" << copy_median
+              << " p95_ms=" << copy_p95 << '\n';
+    // wait_change compares each poll (every 100 ms) with the SDK's diff_frames.
+    std::vector<double> diffs;
+    const Screenshot other = noise(1920, 1080, 74, 255);
+    for (std::size_t i = 0; i < warmups + samples; ++i) {
+        const auto start = Clock::now();
+        const auto diff = autogui::diff_frames(desktop, other, 8);
+        const std::chrono::duration<double, std::milli> elapsed = Clock::now() - start;
+        CHECK(diff.ratio > 0.0);
+        if (i >= warmups) {
+            diffs.push_back(elapsed.count());
+        }
+    }
+    const auto [diff_median, diff_p95] = stats(diffs);
+    std::cout << "sdk_diff_frames_1920x1080 samples=" << diffs.size() << " median_ms=" << diff_median
+              << " p95_ms=" << diff_p95 << '\n';
+    // Capture's BGRA to RGB conversion of a full-HD frame (display.cpp).
+    std::vector<std::uint8_t> bgra(1920U * 1080U * 4U);
+    for (std::size_t i = 0; i < bgra.size(); ++i) {
+        bgra[i] = static_cast<std::uint8_t>(i * 2654435761U >> 13);
+    }
+    std::vector<std::uint8_t> rgb(1920U * 1080U * 3U);
+    std::vector<double> converts;
+    std::vector<double> scalar_converts;
+    for (std::size_t i = 0; i < warmups + samples; ++i) {
+        auto start = Clock::now();
+        bgra_to_rgb(bgra.data(), 1920U * 1080U, rgb.data());
+        CHECK(rgb[3] == bgra[6] && rgb.back() == bgra[bgra.size() - 4]);
+        std::chrono::duration<double, std::milli> elapsed = Clock::now() - start;
+        if (i >= warmups) {
+            converts.push_back(elapsed.count());
+        }
+        rgb[3] = static_cast<std::uint8_t>(~rgb[3]);
+        // The 0.5.2 loop.
+        start = Clock::now();
+        for (std::size_t p = 0, o = 0; p < bgra.size(); p += 4, o += 3) {
+            rgb[o] = bgra[p + 2];
+            rgb[o + 1] = bgra[p + 1];
+            rgb[o + 2] = bgra[p];
+        }
+        elapsed = Clock::now() - start;
+        CHECK(rgb[3] == bgra[6]);
+        rgb[3] = static_cast<std::uint8_t>(~rgb[3]);
+        if (i >= warmups) {
+            scalar_converts.push_back(elapsed.count());
+        }
+    }
+    const auto [convert_median, convert_p95] = stats(converts);
+    const auto [scalar_median, scalar_p95] = stats(scalar_converts);
+    std::cout << "bgra_to_rgb_1920x1080 samples=" << converts.size() << " median_ms=" << convert_median
+              << " p95_ms=" << convert_p95 << " legacy_median_ms=" << scalar_median
+              << " legacy_p95_ms=" << scalar_p95 << '\n';
     return g_failures == 0 ? 0 : 1;
 }
 
@@ -1174,6 +2283,87 @@ void test_image_decoding() {
     CHECK(sniff_image_format(std::vector<std::uint8_t>{'P', '6'}) == ImageFormat::Unknown);
 }
 
+// Chunk CRCs (table-driven in image_file.cpp) against the bitwise reference
+// crc32 above: a private ancillary chunk of every length 0..300 and a few
+// long ones passes with its CRC and fails with any single flipped bit.
+void test_png_chunk_crcs() {
+    const Screenshot base = noise(23, 17, 5, 255);
+    const std::vector<std::uint8_t> png = make_png(23, 17, 2, 8, base.pixels(), 23 * 3);
+    constexpr std::size_t kAfterHeader = 8 + 25; // signature + IHDR chunk
+    std::mt19937 rng(11);
+    std::vector<std::size_t> lengths;
+    for (std::size_t n = 0; n <= 300; ++n) {
+        lengths.push_back(n);
+    }
+    lengths.insert(lengths.end(), {1023, 4096, 65537, 1'000'003});
+    int failures = 0;
+    for (const std::size_t length : lengths) {
+        std::vector<std::uint8_t> data(length);
+        for (auto& b : data) {
+            b = static_cast<std::uint8_t>(rng());
+        }
+        std::vector<std::uint8_t> extra;
+        chunk(extra, "prVt", data);
+        std::vector<std::uint8_t> file(png.begin(), png.begin() + kAfterHeader);
+        file.insert(file.end(), extra.begin(), extra.end());
+        file.insert(file.end(), png.begin() + kAfterHeader, png.end());
+        bool ok = catch_error([&] { CHECK(decode_image_bytes(file) == base); }).threw == false;
+        // Flip one bit of the type, data or stored CRC.
+        const std::size_t span = 4 + length + 4;
+        const std::size_t at = kAfterHeader + 4 + static_cast<std::size_t>(rng() % span);
+        file[at] ^= static_cast<std::uint8_t>(1U << (rng() % 8));
+        const Thrown corrupt = catch_error([&] { (void)decode_image_bytes(file); });
+        const bool type_changed = at < kAfterHeader + 8;
+        ok = ok && corrupt.threw && corrupt.code == ErrorCode::Screenshot &&
+             (type_changed ? corrupt.message.rfind("CRC error in PNG chunk ", 0) == 0
+                           : corrupt.message == "CRC error in PNG chunk prVt");
+        failures += ok ? 0 : 1;
+    }
+    CHECK(failures == 0);
+    // The IDAT CRC of a larger image (about 180 kB).
+    const Screenshot large = noise(300, 200, 9, 255);
+    CHECK(decode_image_bytes(make_png(300, 200, 2, 8, large.pixels(), 300 * 3)) == large);
+}
+
+// bgra_to_rgb (SSSE3) against a scalar loop for every length 0..64 and
+// unaligned buffers, and load_image_file's block reads at block boundaries.
+void test_pixel_conversion_and_file_reads() {
+    std::mt19937 rng(5);
+    int mismatches = 0;
+    for (std::size_t pixels = 0; pixels <= 64 + 3; ++pixels) {
+        for (std::size_t offset = 0; offset < 3; ++offset) {
+            std::vector<std::uint8_t> bgra(offset + pixels * 4 + 16);
+            for (auto& b : bgra) {
+                b = static_cast<std::uint8_t>(rng());
+            }
+            std::vector<std::uint8_t> got(offset + pixels * 3 + 16, 0xA5);
+            std::vector<std::uint8_t> want = got;
+            bgra_to_rgb(bgra.data() + offset, pixels, got.data() + offset);
+            for (std::size_t i = 0; i < pixels; ++i) {
+                want[offset + 3 * i] = bgra[offset + 4 * i + 2];
+                want[offset + 3 * i + 1] = bgra[offset + 4 * i + 1];
+                want[offset + 3 * i + 2] = bgra[offset + 4 * i];
+            }
+            mismatches += got == want ? 0 : 1; // includes the bytes past the end
+        }
+    }
+    CHECK(mismatches == 0);
+    // PNG files around the 64 KiB read block: a trailing private chunk pads
+    // the file to exactly 65535, 65536, 65537 and 131072 bytes.
+    const Screenshot base = noise(23, 17, 5, 255);
+    const std::vector<std::uint8_t> png = make_png(23, 17, 2, 8, base.pixels(), 23 * 3);
+    const std::size_t iend = png.size() - 12;
+    for (const std::size_t total : {std::size_t{65535}, std::size_t{65536}, std::size_t{65537}, std::size_t{131072}}) {
+        std::vector<std::uint8_t> file(png.begin(), png.begin() + static_cast<std::ptrdiff_t>(iend));
+        chunk(file, "prVt", std::vector<std::uint8_t>(total - png.size() - 12, 7));
+        file.insert(file.end(), png.begin() + static_cast<std::ptrdiff_t>(iend), png.end());
+        CHECK(file.size() == total);
+        const std::filesystem::path path = temp_dir() / ("block" + std::to_string(total) + ".png");
+        write_file(path, file);
+        CHECK(load_image_file(path) == base);
+    }
+}
+
 void test_scaling() {
     CHECK_THROWS(scale_image(Screenshot::solid(4, 4, Rgb{1, 2, 3}), 0.09), ErrorCode::InvalidArgument,
                  "scale must be between 0.1 and 4.0");
@@ -1533,6 +2723,13 @@ int main(int argc, char** argv) {
     if (argc == 2 && std::string_view(argv[1]) == "--benchmark") {
         return benchmark_locate_target();
     }
+    // --differential CASES SEED: a longer differential run with full-HD scenes.
+    if (argc == 4 && std::string_view(argv[1]) == "--differential") {
+        test_kernels_match_legacy(std::atoi(argv[2]), static_cast<std::uint32_t>(std::strtoul(argv[3], nullptr, 10)),
+                                  true);
+        std::cout << g_checks << " checks, " << g_failures << " failures\n";
+        return g_failures == 0 ? 0 : 1;
+    }
     test_exact_basics();
     test_needle_larger_and_invalid_images();
     test_search_can_be_interrupted();
@@ -1541,6 +2738,8 @@ int main(int argc, char** argv) {
     test_tiled_fft_matches_direct_scorer();
     test_suppress_overlap();
     test_matches_rust_oracle();
+    test_kernels_match_legacy(80, 20261211U, false);
+    test_search_threads();
     test_locate_target();
     test_exact_target_matches_full_raster_search();
     test_argument_decoding();
@@ -1548,6 +2747,8 @@ int main(int argc, char** argv) {
     test_template_paths();
     test_locate_result_shape();
     test_image_decoding();
+    test_png_chunk_crcs();
+    test_pixel_conversion_and_file_reads();
     test_scaling();
     test_paste_validation();
     test_not_restored_note();

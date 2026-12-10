@@ -1,6 +1,8 @@
 #include "desktop.hpp"
 #include "../action_notice.hpp"
 
+#include "util.hpp"
+#include "win32.hpp"
 #include "window_info.hpp"
 
 #include <autogui/dpi.hpp>
@@ -26,80 +28,10 @@ namespace {
 using autogui::Error;
 using autogui::ErrorCode;
 
-std::wstring widen(std::string_view utf8) {
-    if (utf8.empty()) {
-        return {};
-    }
-    const int need = MultiByteToWideChar(CP_UTF8, 0, utf8.data(), static_cast<int>(utf8.size()),
-                                         nullptr, 0);
-    if (need <= 0) {
-        return {};
-    }
-    std::wstring out(static_cast<std::size_t>(need), L'\0');
-    MultiByteToWideChar(CP_UTF8, 0, utf8.data(), static_cast<int>(utf8.size()), out.data(), need);
-    return out;
-}
-
-std::string narrow(const wchar_t* text, std::size_t length) {
-    if (length == 0) {
-        return {};
-    }
-    const int need = WideCharToMultiByte(CP_UTF8, 0, text, static_cast<int>(length), nullptr, 0,
-                                         nullptr, nullptr);
-    if (need <= 0) {
-        return {};
-    }
-    std::string out(static_cast<std::size_t>(need), '\0');
-    WideCharToMultiByte(CP_UTF8, 0, text, static_cast<int>(length), out.data(), need, nullptr,
-                        nullptr);
-    return out;
-}
-
-std::string narrow(const std::wstring& text) { return narrow(text.data(), text.size()); }
-
-// "<message> (os error N)", the Rust io::Error display for an OS error.
-std::string os_error_text(DWORD code) {
-    wchar_t* raw = nullptr;
-    const DWORD n = FormatMessageW(
-        FORMAT_MESSAGE_ALLOCATE_BUFFER | FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS,
-        nullptr, code, 0, reinterpret_cast<LPWSTR>(&raw), 0, nullptr);
-    std::string text;
-    if (n != 0 && raw != nullptr) {
-        std::wstring message(raw, n);
-        while (!message.empty() && (message.back() == L'\r' || message.back() == L'\n' ||
-                                    message.back() == L' ')) {
-            message.pop_back();
-        }
-        text = narrow(message);
-    }
-    if (raw != nullptr) {
-        LocalFree(raw);
-    }
-    if (text.empty()) {
-        text = "Unknown error";
-    }
-    return text + " (os error " + std::to_string(code) + ")";
-}
-
-// Rust char::is_whitespace (the BMP code points it lists).
-bool is_space_code(wchar_t c) {
-    return (c >= 0x09 && c <= 0x0D) || c == 0x20 || c == 0x85 || c == 0xA0 || c == 0x1680 ||
-           (c >= 0x2000 && c <= 0x200A) || c == 0x2028 || c == 0x2029 || c == 0x202F ||
-           c == 0x205F || c == 0x3000;
-}
-
-std::string trim(std::string_view text) {
-    const std::wstring wide = widen(text);
-    std::size_t begin = 0;
-    std::size_t end = wide.size();
-    while (begin < end && is_space_code(wide[begin])) {
-        ++begin;
-    }
-    while (end > begin && is_space_code(wide[end - 1])) {
-        --end;
-    }
-    return narrow(wide.data() + begin, end - begin);
-}
+using win32::os_error_text;
+using win32::trim;
+using win32::utf8;
+using win32::wide;
 
 // Lower-cased file name without a trailing ".exe".
 std::string exe_base(std::string_view text) {
@@ -111,39 +43,6 @@ std::string exe_base(std::string_view text) {
     }
     return name;
 }
-
-std::string ascii_lower(std::string text) {
-    for (char& c : text) {
-        if (c >= 'A' && c <= 'Z') {
-            c = static_cast<char>(c - 'A' + 'a');
-        }
-    }
-    return text;
-}
-
-class Handle {
-  public:
-    Handle() = default;
-    explicit Handle(HANDLE h) noexcept : h_(h) {}
-    ~Handle() { reset(); }
-    Handle(const Handle&) = delete;
-    Handle& operator=(const Handle&) = delete;
-    Handle(Handle&&) = delete;
-    Handle& operator=(Handle&&) = delete;
-    [[nodiscard]] HANDLE get() const noexcept { return h_; }
-    [[nodiscard]] bool valid() const noexcept {
-        return h_ != nullptr && h_ != INVALID_HANDLE_VALUE;
-    }
-    void reset() noexcept {
-        if (valid()) {
-            CloseHandle(h_);
-        }
-        h_ = nullptr;
-    }
-
-  private:
-    HANDLE h_{nullptr};
-};
 
 // CommandLineToArgvW-compatible quoting, as Rust's Command does.
 void append_arg(std::wstring& cmd, const std::wstring& arg, bool force_quotes) {
@@ -469,16 +368,16 @@ namespace desktop {
 
 bool is_blank(std::string_view text) { return trim(text).empty(); }
 
-std::string to_lowercase(std::string_view utf8) {
-    std::wstring wide = widen(utf8);
-    if (!wide.empty()) {
-        CharLowerBuffW(wide.data(), static_cast<DWORD>(wide.size()));
+std::string to_lowercase(std::string_view text) {
+    std::wstring units = wide(text);
+    if (!units.empty()) {
+        CharLowerBuffW(units.data(), static_cast<DWORD>(units.size()));
     }
-    return narrow(wide);
+    return utf8(units);
 }
 
 WaitState parse_wait_state(std::string_view text) {
-    const std::string lower = ascii_lower(std::string(text));
+    const std::string lower = ascii_lower(text);
     if (lower == "present") {
         return WaitState::Present;
     }
@@ -581,8 +480,8 @@ void validate(const Launch& l) {
         throw Error(ErrorCode::InvalidArgument,
                     "path must be on a local drive letter (no UNC, device or stream paths)");
     }
-    const std::filesystem::path path{widen(l.path)};
-    if (ascii_lower(narrow(path.extension().wstring())) != ".exe") {
+    const std::filesystem::path path{wide(l.path)};
+    if (ascii_lower(utf8(path.extension().wstring())) != ".exe") {
         throw Error(ErrorCode::InvalidArgument, "only .exe files may be launched");
     }
     if (l.args.size() > kMaxArgs) {
@@ -600,7 +499,7 @@ void validate(const Launch& l) {
     if (l.cwd) {
         const bool bad_cwd =
             l.cwd->find('\0') != std::string::npos || !is_absolute_windows(*l.cwd) ||
-            !std::filesystem::is_directory(std::filesystem::path{widen(*l.cwd)}, ec);
+            !std::filesystem::is_directory(std::filesystem::path{wide(*l.cwd)}, ec);
         if (bad_cwd) {
             throw Error(ErrorCode::InvalidArgument, "cwd must be an existing absolute directory");
         }
@@ -622,27 +521,30 @@ std::uint32_t launch_with(const Launch& l, bool allowed, const std::function<voi
     }
     validate(l);
 
-    const std::wstring program = widen(l.path);
+    const std::wstring program = wide(l.path);
     std::wstring command;
     append_arg(command, program, true);
     for (const std::string& arg : l.args) {
         command.push_back(L' ');
-        append_arg(command, widen(arg), false);
+        append_arg(command, wide(arg), false);
     }
     command.push_back(L'\0');
-    const std::wstring cwd = l.cwd ? widen(*l.cwd) : std::wstring{};
+    const std::wstring cwd = l.cwd ? wide(*l.cwd) : std::wstring{};
 
     // Null stdio, as Rust's Stdio::null().
     SECURITY_ATTRIBUTES inheritable{};
     inheritable.nLength = sizeof(inheritable);
     inheritable.bInheritHandle = TRUE;
-    const Handle in(CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
-                                &inheritable, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr));
-    const Handle out(CreateFileW(L"NUL", GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
-                                 &inheritable, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr));
-    const Handle err(CreateFileW(L"NUL", GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
-                                 &inheritable, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr));
-    if (!in.valid() || !out.valid() || !err.valid()) {
+    const auto null_device = [&inheritable](DWORD access) {
+        return win32::Handle(CreateFileW(L"NUL", access, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                                         &inheritable, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL,
+                                         nullptr));
+    };
+    const auto in = null_device(GENERIC_READ);
+    const auto out = null_device(GENERIC_WRITE);
+    const auto err = null_device(GENERIC_WRITE);
+    const auto bad = [](const win32::Handle& h) { return !h || h.get() == INVALID_HANDLE_VALUE; };
+    if (bad(in) || bad(out) || bad(err)) {
         throw Error(ErrorCode::Io, os_error_text(GetLastError()));
     }
     STARTUPINFOW startup{};
@@ -661,8 +563,8 @@ std::uint32_t launch_with(const Launch& l, bool allowed, const std::function<voi
         throw Error(ErrorCode::Io, os_error_text(GetLastError()));
     }
     // Closing the handles neither waits for nor kills the child.
-    const Handle process(info.hProcess);
-    const Handle thread(info.hThread);
+    const win32::Handle process(info.hProcess);
+    const win32::Handle thread(info.hThread);
     return static_cast<std::uint32_t>(info.dwProcessId);
 }
 

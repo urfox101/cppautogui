@@ -94,20 +94,7 @@ class CaptureBackend final : public autogui::Backend {
 
     // The old SDK can report a failure after it has sent mouse-down. Recover
     // only buttons this backend actually pressed, including on stop or unwind.
-    void release_mouse_buttons() noexcept {
-        constexpr std::array buttons{autogui::MouseButton::Left, autogui::MouseButton::Right,
-                                     autogui::MouseButton::Middle};
-        const std::lock_guard<std::mutex> lock(input_mutex_);
-        for (const auto id : buttons) {
-            if (mouse_down_[static_cast<std::size_t>(id)]) {
-                try {
-                    button_unlocked(id, false);
-                } catch (...) {
-                    // Keep the original action error. Shutdown can retry release.
-                }
-            }
-        }
-    }
+    void release_mouse_buttons() noexcept { release_buttons_pressed_since({}, {}); }
 
     using ButtonMask = std::array<bool, 3>;
     [[nodiscard]] ButtonMask pressed_buttons() const noexcept {
@@ -420,8 +407,7 @@ class VisualSession::Impl {
         } catch (const std::invalid_argument&) {
             if (requires_capture(name) && proof_ready() && arguments.is_object()
                 && arguments.contains("capture_id") && arguments.at("capture_id") == image_proof_->token) {
-                session_.invalidate_capture_proof();
-                image_proof_.reset();
+                drop_legacy_proof();
             }
             throw;
         }
@@ -453,8 +439,7 @@ class VisualSession::Impl {
     }
 
     ToolResult capture(const json& arguments) {
-        session_.invalidate_capture_proof();
-        image_proof_.reset();
+        drop_legacy_proof();
         constexpr std::uint64_t max_pixels = 16'777'216;
         const auto size = backend_.screen_size();
         if (size.width <= 0 || size.height <= 0
@@ -495,8 +480,7 @@ class VisualSession::Impl {
             return ToolResult(std::move(result), std::move(png));
         } catch (...) {
             backend_.request.reset();
-            session_.invalidate_capture_proof();
-            image_proof_.reset();
+            drop_legacy_proof();
             throw;
         }
     }
@@ -509,8 +493,7 @@ class VisualSession::Impl {
         const auto geometry = image_proof_->geometry;
         const auto expected_size = autogui::Size{geometry.source.width, geometry.source.height};
         if (backend_.screen_size() != expected_size) {
-            session_.invalidate_capture_proof();
-            image_proof_.reset();
+            drop_legacy_proof();
             throw Error(ErrorCode::InvalidArgument, "Primary monitor size changed; capture again");
         }
         // The SDK expects capture-relative coordinates. This primary-monitor capture
@@ -529,8 +512,7 @@ class VisualSession::Impl {
                 map("x", "y");
             }
         } catch (const std::out_of_range&) {
-            session_.invalidate_capture_proof();
-            image_proof_.reset();
+            drop_legacy_proof();
             throw Error(ErrorCode::InvalidArgument, "Coordinates are outside the captured image");
         }
         return ToolResult(invoke(name, arguments));

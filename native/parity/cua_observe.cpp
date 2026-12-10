@@ -9,6 +9,8 @@
 #include "png_encoder.hpp"
 #include "screensaver_tools.hpp"
 #include "status_tools.hpp"
+#include "util.hpp"
+#include "win32.hpp"
 
 #include <autogui/dpi.hpp>
 #include <autogui/error.hpp>
@@ -42,13 +44,6 @@ using autogui::Error;
 using autogui::ErrorCode;
 using autogui::Rect;
 using autogui::Size;
-
-std::string lower(std::string text) {
-    for (char& c : text) {
-        if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
-    }
-    return text;
-}
 
 // Length in bytes of the UTF-8 sequence starting at text[i]; 1 for anything
 // invalid so truncation never reads past the end.
@@ -105,21 +100,7 @@ void check_zoom_proof(const std::optional<CaptureProof>& proof,
         throw Error(ErrorCode::InvalidArgument,
                     "no unused capture; call capture or display_capture first");
     }
-    if (target.has_value() == display.has_value()) {
-        throw Error(ErrorCode::InvalidArgument,
-                    "supply exactly one of target (window capture) or display (display_capture)");
-    }
-    bool bound = false;
-    if (proof->target && target) {
-        bound = *proof->target == *target;
-    } else if (!proof->target && display) {
-        bound = proof->display == display;
-    }
-    if (!bound || proof->id != id) {
-        throw Error(ErrorCode::InvalidArgument,
-                    "capture does not match target/display/id; capture again");
-    }
-    proof->fresh(now);
+    proof->bind(target, display, id, now);
 }
 
 std::string truncate_title(std::string_view title) {
@@ -159,8 +140,8 @@ json group_apps(const std::vector<AppWindow>& windows) {
     std::vector<const Group*> order;
     for (const auto& entry : groups) order.push_back(&entry.second);
     std::stable_sort(order.begin(), order.end(), [](const Group* a, const Group* b) {
-        const auto an = lower(a->first.process);
-        const auto bn = lower(b->first.process);
+        const auto an = ascii_lower(a->first.process);
+        const auto bn = ascii_lower(b->first.process);
         return an != bn ? an < bn : a->first.pid < b->first.pid;
     });
     json apps = json::array();
@@ -168,7 +149,7 @@ json group_apps(const std::vector<AppWindow>& windows) {
         apps.push_back({
             {"pid", g->first.pid},
             {"process", g->first.process},
-            {"path", g->first.path ? json(*g->first.path) : json(nullptr)},
+            {"path", nullable(g->first.path)},
             {"windows", g->count},
             {"titles", g->titles},
             {"foreground", g->foreground},
@@ -250,8 +231,8 @@ ToolResult zoom(Session& session, const json& args, const Check& check) {
                       in_frame.width, in_frame.height};
     json metadata = {
         {"capture_id", id},
-        {"target", target ? json(*target) : json(nullptr)},
-        {"display", display ? json(*display) : json(nullptr)},
+        {"target", nullable(target)},
+        {"display", nullable(display)},
         {"region", rect_json(region)},
         {"source", rect_json(source)},
         {"coordinates", "windows desktop physical pixels"},
@@ -282,21 +263,6 @@ ToolResult window_state(Session& session, const json& args, const Check& check) 
 
 // ---- Win32 helpers -----------------------------------------------------------
 
-std::string utf8(const wchar_t* text, int length) {
-    if (length <= 0) return {};
-    const int size = WideCharToMultiByte(CP_UTF8, 0, text, length, nullptr, 0, nullptr, nullptr);
-    std::string out(static_cast<std::size_t>(std::max(size, 0)), '\0');
-    if (size > 0) {
-        WideCharToMultiByte(CP_UTF8, 0, text, length, out.data(), size, nullptr, nullptr);
-    }
-    return out;
-}
-
-std::string base_name(const std::string& path) {
-    const auto at = path.find_last_of("\\/");
-    return at == std::string::npos ? path : path.substr(at + 1);
-}
-
 template <class Fn> Fn proc(const wchar_t* module, const char* name) {
     HMODULE handle = GetModuleHandleW(module);
     if (handle == nullptr) handle = LoadLibraryW(module);
@@ -311,21 +277,7 @@ bool cloaked(HWND hwnd) {
     return get != nullptr && SUCCEEDED(get(hwnd, dwmwa_cloaked, &value, sizeof value)) && value != 0;
 }
 
-struct HandleCloser {
-    void operator()(HANDLE h) const noexcept { CloseHandle(h); }
-};
-using Handle = std::unique_ptr<std::remove_pointer_t<HANDLE>, HandleCloser>;
-
-std::optional<std::string> image_path(DWORD pid) {
-    const Handle process(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid));
-    if (!process) return std::nullopt;
-    std::wstring buffer(32768, L'\0');
-    auto size = static_cast<DWORD>(buffer.size());
-    if (QueryFullProcessImageNameW(process.get(), 0, buffer.data(), &size) == FALSE) {
-        return std::nullopt;
-    }
-    return utf8(buffer.data(), static_cast<int>(size));
-}
+using win32::Handle;
 
 std::map<DWORD, std::string> process_names() {
     std::map<DWORD, std::string> names;
@@ -336,7 +288,7 @@ std::map<DWORD, std::string> process_names() {
     for (BOOL more = Process32FirstW(snapshot.get(), &entry); more != FALSE;
          more = Process32NextW(snapshot.get(), &entry)) {
         names.emplace(entry.th32ProcessID,
-                      utf8(entry.szExeFile, static_cast<int>(std::wstring_view(entry.szExeFile).size())));
+                      win32::utf8(entry.szExeFile));
     }
     return names;
 }
@@ -370,7 +322,7 @@ ToolResult list_apps(const json& args, const Check& check) {
         GetWindowThreadProcessId(hwnd, &pid);
         if (pid == 0) continue;
         auto found = paths.find(pid);
-        if (found == paths.end()) found = paths.emplace(pid, image_path(pid)).first;
+        if (found == paths.end()) found = paths.emplace(pid, win32::process_image(pid)).first;
         observe::AppWindow window;
         window.pid = pid;
         window.path = found->second;
@@ -381,7 +333,7 @@ ToolResult list_apps(const json& args, const Check& check) {
             const auto name = names->find(pid);
             if (name != names->end()) window.process = name->second;
         }
-        window.title = utf8(text.data(), length);
+        window.title = win32::utf8({text.data(), static_cast<std::size_t>(length)});
         window.foreground = pid == foreground_pid;
         windows.push_back(std::move(window));
     }
@@ -489,15 +441,12 @@ ToolResult health_report(Session& session, const json& args, const Check& check)
             std::erase_if(facts.session_findings,
                           [](const status::Finding& f) { return f.code == "capture-failed"; });
         }
-        const auto number = [](const std::optional<std::uint32_t>& v) {
-            return v ? json(*v) : json(nullptr);
-        };
         report["session"] = {
-            {"id", number(gathered.session_id)},
-            {"console_id", number(gathered.console_session_id)},
+            {"id", nullable(gathered.session_id)},
+            {"console_id", nullable(gathered.console_session_id)},
             {"remote", gathered.remote},
-            {"connect_state", gathered.connect_state ? json(*gathered.connect_state) : json(nullptr)},
-            {"locked", gathered.locked ? json(*gathered.locked) : json(nullptr)},
+            {"connect_state", nullable(gathered.connect_state)},
+            {"locked", nullable(gathered.locked)},
             {"input_desktop", gathered.input_desktop.ok() ? json(*gathered.input_desktop.value)
                                                           : json(nullptr)},
         };

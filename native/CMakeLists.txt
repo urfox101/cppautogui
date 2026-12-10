@@ -98,6 +98,12 @@ if(BUILD_TESTING)
     add_test(NAME historical_properties COMMAND historical_properties_test)
     set_tests_properties(historical_properties PROPERTIES ENVIRONMENT
         "AUTOGUI_OVERLAY=0;AUTOGUI_ACTION_LOG=0")
+    add_executable(history_round2_test history_round2_test.cpp)
+    target_link_libraries(history_round2_test PRIVATE visual_capture parity_tools)
+    target_link_options(history_round2_test PRIVATE -static)
+    add_test(NAME history_round2_properties COMMAND history_round2_test)
+    set_tests_properties(history_round2_properties PROPERTIES ENVIRONMENT
+        "AUTOGUI_OVERLAY=0;AUTOGUI_ACTION_LOG=0")
     # Tests of the whole parity library.
     foreach(name core keyboard batch observe cua)
         add_executable(parity_${name}_test parity/tests/${name}_test.cpp)
@@ -116,7 +122,8 @@ if(BUILD_TESTING)
         target_link_options(parity_${name}_test PRIVATE -static)
         add_test(NAME parity_${name} COMMAND parity_${name}_test)
     endfunction()
-    add_parity_module_test(window ${parity_window_sources} parity/display.cpp action_notice.cpp)
+    add_parity_module_test(window ${parity_window_sources} parity/display.cpp action_notice.cpp
+        parity/errors.cpp)
     add_parity_module_test(ui ${parity_ui_sources} parity/errors.cpp)
     add_parity_module_test(locate ${parity_locate_sources} parity/display.cpp)
     find_package(Python3 REQUIRED COMPONENTS Interpreter)
@@ -134,7 +141,7 @@ if(BUILD_TESTING)
     add_test(NAME native_protocol COMMAND "${Python3_EXECUTABLE}" "${sdk_root}/tests/native_protocol_smoke.py"
         $<TARGET_FILE:cppautogui-control>)
     add_test(NAME history_mcp_properties COMMAND "${Python3_EXECUTABLE}" "${sdk_root}/tests/history_properties.py"
-        $<TARGET_FILE:cppautogui-control>)
+        $<TARGET_FILE:cppautogui-control> "${CMAKE_CURRENT_BINARY_DIR}")
     add_test(NAME screensaver_watchdog COMMAND "${Python3_EXECUTABLE}"
         "${sdk_root}/tests/screensaver_watchdog_smoke.py" $<TARGET_FILE:cppautogui-control>)
     add_test(NAME action_log COMMAND "${Python3_EXECUTABLE}" "${sdk_root}/tests/action_log_smoke.py"

@@ -1,6 +1,7 @@
 #include "cua_tools.hpp"
 
 #include "cua_tools_data.hpp"
+#include "util.hpp"
 
 #include <algorithm>
 #include <array>
@@ -30,11 +31,6 @@ constexpr std::array<std::string_view, 10> keeps_proof{
     "recording_status", "start_recording", "stop_recording", "get_window_state",
     "mouse_down",    "mouse_up",
 };
-
-template <std::size_t N>
-bool listed(const std::array<std::string_view, N>& names, std::string_view name) noexcept {
-    return std::find(names.begin(), names.end(), name) != names.end();
-}
 
 } // namespace
 

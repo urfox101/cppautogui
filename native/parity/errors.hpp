@@ -19,8 +19,10 @@
 #include <exception>
 #include <initializer_list>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace cppautogui::native::parity {
 
@@ -77,6 +79,7 @@ class Args {
     [[nodiscard]] std::optional<std::uint32_t> opt_u32(std::string_view key) const;
     [[nodiscard]] std::optional<std::uint64_t> opt_u64(std::string_view key) const;
     [[nodiscard]] std::optional<bool> opt_bool(std::string_view key) const;
+    [[nodiscard]] std::optional<double> opt_f64(std::string_view key) const;
     [[nodiscard]] std::string string(std::string_view key) const;
     [[nodiscard]] std::optional<std::string> opt_string(std::string_view key) const;
 
@@ -100,6 +103,29 @@ void visit_struct(const nlohmann::json& value, std::initializer_list<std::string
     }
 }
 
+// One field of a struct validated by decode_fields().
+enum class FieldKind { String, Usize, U32, F64, Strings };
+struct FieldSpec {
+    std::string_view name;
+    FieldKind kind;
+    bool required;
+};
+
+// serde with deny_unknown_fields: keys in sorted order (unknown field or
+// wrong type), then missing required fields. `type` is e.g. "struct Click".
+void decode_fields(const nlohmann::json& value, std::string_view type,
+                   std::span<const FieldSpec> fields);
+
+// A field decode_fields() validated; nullopt when absent or null.
+template <class T>
+std::optional<T> decoded(const nlohmann::json& value, std::string_view key) {
+    const auto found = value.find(key);
+    if (found == value.end() || found->is_null()) {
+        return std::nullopt;
+    }
+    return found->get<T>();
+}
+
 // Typed conversions of one JSON value with serde's error wording.
 [[nodiscard]] std::int32_t to_i32(const nlohmann::json& value);
 [[nodiscard]] std::uint32_t to_u32(const nlohmann::json& value);
@@ -108,5 +134,7 @@ void visit_struct(const nlohmann::json& value, std::initializer_list<std::string
 [[nodiscard]] std::string to_string(const nlohmann::json& value);
 // The value itself when it is an array ("expected a sequence" otherwise).
 const nlohmann::json& to_sequence(const nlohmann::json& value);
+// A sequence of strings.
+[[nodiscard]] std::vector<std::string> to_strings(const nlohmann::json& value);
 
 } // namespace cppautogui::native::parity

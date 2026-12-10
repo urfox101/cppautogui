@@ -1,4 +1,5 @@
 #include "capture.hpp"
+#include "wic_png.hpp"
 
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -9,12 +10,14 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cstdint>
 #include <iostream>
 #include <limits>
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -111,6 +114,59 @@ autogui::Screenshot decode_png(const std::string& base64) {
     return {width, height, std::move(rgb)};
 }
 
+// CryptBinaryToStringA (BASE64 | NOCRLF), the base64 writer of the legacy
+// capture route up to 0.5.2.
+std::string crypt_base64(const std::vector<BYTE>& bytes) {
+    constexpr DWORD flags = CRYPT_STRING_BASE64 | CRYPT_STRING_NOCRLF;
+    DWORD size{};
+    check(CryptBinaryToStringA(bytes.data(), static_cast<DWORD>(bytes.size()), flags, nullptr, &size) != FALSE,
+          "CryptBinaryToStringA size failed");
+    std::string text(size, '\0');
+    check(CryptBinaryToStringA(bytes.data(), static_cast<DWORD>(bytes.size()), flags, text.data(), &size) != FALSE,
+          "CryptBinaryToStringA failed");
+    text.resize(size);
+    return text;
+}
+
+std::vector<BYTE> base64_bytes(const std::string& base64) {
+    constexpr DWORD flags = CRYPT_STRING_BASE64 | CRYPT_STRING_STRICT;
+    DWORD size{};
+    check(CryptStringToBinaryA(base64.data(), static_cast<DWORD>(base64.size()), flags, nullptr, &size, nullptr,
+                               nullptr) != FALSE,
+          "base64 size decoding failed");
+    std::vector<BYTE> bytes(size);
+    check(CryptStringToBinaryA(base64.data(), static_cast<DWORD>(base64.size()), flags, bytes.data(), &size,
+                               nullptr, nullptr) != FALSE,
+          "base64 decoding failed");
+    return bytes;
+}
+
+// Both encodings write exactly CryptBinaryToStringA's text, for PNG lengths
+// of every residue mod 3, and keep the pixels.
+void test_base64_matches_crypt_api() {
+    namespace wic_png = cppautogui::native::wic_png;
+    int residues[3]{0, 0, 0};
+    std::uint32_t random = 0x9e3779b9;
+    for (std::uint32_t side = 1; side <= 40; ++side) {
+        auto frame = autogui::Screenshot::solid(side, side + 3, {0, 0, 0});
+        for (auto& component : frame.pixels_mut()) {
+            random ^= random << 13;
+            random ^= random >> 17;
+            random ^= random << 5;
+            component = static_cast<std::uint8_t>(random % 7 * 37);
+        }
+        const autogui::Size size{static_cast<std::int32_t>(side), static_cast<std::int32_t>(side + 3)};
+        for (const auto encoding : {wic_png::Encoding::legacy, wic_png::Encoding::parity}) {
+            const std::string encoded = wic_png::encode(frame, size, encoding);
+            const auto bytes = base64_bytes(encoded);
+            ++residues[bytes.size() % 3];
+            check(crypt_base64(bytes) == encoded, "base64 text differs from CryptBinaryToStringA");
+            check(decode_png(encoded) == frame, "PNG pixels changed");
+        }
+    }
+    check(residues[0] > 0 && residues[1] > 0 && residues[2] > 0, "base64 test missed a length residue");
+}
+
 void test_capture_round_trip() {
     const autogui::Screenshot colors(2, 2, {255, 3, 17, 0, 211, 57, 2, 5, 255, 0, 0, 0});
     const auto encoded = encode_capture_png(colors, {-123, -456}, 256);
@@ -202,13 +258,81 @@ void test_capture_size_limits() {
           "a smaller thumbnail failed after a large PNG rejection");
 }
 
+// --benchmark: PNG encoding of full-HD frames through both encodings, 2
+// warm-ups and 15 samples, with an FNV-1a digest of the base64 output so
+// that runs of two builds can be compared byte for byte.
+int benchmark_png() {
+    using Clock = std::chrono::steady_clock;
+    namespace wic_png = cppautogui::native::wic_png;
+    const auto fill = [](std::uint32_t width, std::uint32_t height, std::uint32_t seed, bool flat_ui) {
+        auto frame = autogui::Screenshot::solid(width, height, {236, 236, 236});
+        std::uint32_t random = seed;
+        auto& pixels = frame.pixels_mut();
+        for (std::size_t i = 0; i < pixels.size(); ++i) {
+            random ^= random << 13;
+            random ^= random >> 17;
+            random ^= random << 5;
+            if (!flat_ui) {
+                pixels[i] = static_cast<std::uint8_t>(random);
+            } else if ((i / 3) % width % 97 < 3 || (random & 1023U) == 0U) {
+                pixels[i] = static_cast<std::uint8_t>(random >> 8);
+            }
+        }
+        return frame;
+    };
+    struct Case {
+        const char* name;
+        autogui::Screenshot frame;
+        autogui::Size size;
+        wic_png::Encoding encoding;
+    };
+    const auto noise = fill(1920, 1080, 0x2469abdf, false);
+    const auto ui = fill(1920, 1080, 0x13572468, true);
+    const auto odd = fill(1001, 333, 0x0badf00d, false);
+    const std::vector<Case> cases{
+        {"png_parity_1920x1080_ui", ui, {1920, 1080}, wic_png::Encoding::parity},
+        {"png_parity_1920x1080_noise", noise, {1920, 1080}, wic_png::Encoding::parity},
+        {"png_parity_1920x1080_ui_to_1280", ui, {1280, 720}, wic_png::Encoding::parity},
+        {"png_parity_1001x333_noise", odd, {1001, 333}, wic_png::Encoding::parity},
+        {"png_legacy_1920x1080_ui", ui, {1920, 1080}, wic_png::Encoding::legacy},
+        {"png_legacy_1920x1080_noise", noise, {1920, 1080}, wic_png::Encoding::legacy},
+    };
+    for (const Case& c : cases) {
+        std::vector<double> times;
+        std::uint64_t digest = 0;
+        for (int i = 0; i < 17; ++i) {
+            const auto start = Clock::now();
+            const std::string encoded = wic_png::encode(c.frame, c.size, c.encoding);
+            const std::chrono::duration<double, std::milli> elapsed = Clock::now() - start;
+            std::uint64_t h = 0xcbf29ce484222325ULL;
+            for (const unsigned char ch : encoded) {
+                h = (h ^ ch) * 0x100000001b3ULL;
+            }
+            check(i == 0 || h == digest, "PNG encoding is not deterministic");
+            digest = h;
+            if (i >= 2) {
+                times.push_back(elapsed.count());
+            }
+        }
+        std::sort(times.begin(), times.end());
+        std::cout << c.name << " samples=" << times.size() << " median_ms=" << times[times.size() / 2]
+                  << " p95_ms=" << times[(times.size() * 95 + 99) / 100 - 1] << " digest=" << std::hex
+                  << digest << std::dec << '\n';
+    }
+    return 0;
+}
+
 } // namespace
 
-int main() {
+int main(int argc, char** argv) {
     try {
+        if (argc == 2 && std::string_view(argv[1]) == "--benchmark") {
+            return benchmark_png();
+        }
         const auto awareness = initialize_process_dpi();
         check(initialize_process_dpi() == awareness, "second DPI initialization changed awareness");
         test_capture_round_trip();
+        test_base64_matches_crypt_api();
         test_capture_boundaries();
         test_capture_size_limits();
         std::cout << "Capture PNG, scale, coordinates, bounds and DPI initialization passed\n";

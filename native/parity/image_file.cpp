@@ -1,5 +1,7 @@
 #include "image_file.hpp"
 
+#include "display.hpp"
+
 #include <autogui/error.hpp>
 
 #include <algorithm>
@@ -207,13 +209,40 @@ ImageFormat sniff_image_format(std::span<const std::uint8_t> bytes) noexcept {
 
 namespace {
 
-[[nodiscard]] std::uint32_t crc32(std::span<const std::uint8_t> data) noexcept {
-    std::uint32_t crc = 0xFFFFFFFFU;
-    for (const std::uint8_t byte : data) {
-        crc ^= byte;
+// CRC-32 (polynomial 0xEDB88320) tables for slicing by eight: table[0] is the
+// byte-at-a-time table, table[k][b] the CRC of b followed by k zero bytes.
+constexpr auto kCrcTables = [] {
+    std::array<std::array<std::uint32_t, 256>, 8> table{};
+    for (std::uint32_t b = 0; b < 256; ++b) {
+        std::uint32_t crc = b;
         for (int k = 0; k < 8; ++k) {
             crc = (crc >> 1) ^ (0xEDB88320U & (0U - (crc & 1U)));
         }
+        table[0][b] = crc;
+    }
+    for (std::size_t k = 1; k < 8; ++k) {
+        for (std::size_t b = 0; b < 256; ++b) {
+            const std::uint32_t previous = table[k - 1][b];
+            table[k][b] = (previous >> 8) ^ table[0][previous & 0xFFU];
+        }
+    }
+    return table;
+}();
+
+[[nodiscard]] std::uint32_t crc32(std::span<const std::uint8_t> data) noexcept {
+    const auto& t = kCrcTables;
+    std::uint32_t crc = 0xFFFFFFFFU;
+    const std::uint8_t* p = data.data();
+    std::size_t n = data.size();
+    for (; n >= 8; n -= 8, p += 8) {
+        const std::uint32_t low = crc ^ (static_cast<std::uint32_t>(p[0]) | (static_cast<std::uint32_t>(p[1]) << 8) |
+                                         (static_cast<std::uint32_t>(p[2]) << 16) |
+                                         (static_cast<std::uint32_t>(p[3]) << 24));
+        crc = t[7][low & 0xFFU] ^ t[6][(low >> 8) & 0xFFU] ^ t[5][(low >> 16) & 0xFFU] ^ t[4][low >> 24] ^
+              t[3][p[4]] ^ t[2][p[5]] ^ t[1][p[6]] ^ t[0][p[7]];
+    }
+    for (; n > 0; --n, ++p) {
+        crc = (crc >> 8) ^ t[0][(crc ^ *p) & 0xFFU];
     }
     return ~crc;
 }
@@ -314,6 +343,10 @@ Screenshot decode_image_bytes(std::span<const std::uint8_t> bytes) {
                                 static_cast<UINT>(raw.size()), raw.data()),
           "pixel copy");
     std::vector<std::uint8_t> rgb(pixel_count * 3);
+    if (layout == Layout::Bgra8) {
+        bgra_to_rgb(raw.data(), pixel_count, rgb.data());
+        return Screenshot(width, height, std::move(rgb));
+    }
     for (std::size_t i = 0; i < pixel_count; ++i) {
         switch (layout) {
         case Layout::Rgba16: {
@@ -345,11 +378,19 @@ Screenshot load_image_file(const std::filesystem::path& path) {
     if (!file) {
         throw Error(ErrorCode::Io, "failed to open image file");
     }
-    const std::vector<char> data((std::istreambuf_iterator<char>(file)),
-                                 std::istreambuf_iterator<char>());
-    std::vector<std::uint8_t> bytes(data.size());
-    if (!data.empty()) {
-        std::memcpy(bytes.data(), data.data(), data.size());
+    // Reads to the end of the stream like an istreambuf_iterator copy, in
+    // blocks instead of a character at a time.
+    std::vector<std::uint8_t> bytes;
+    std::streambuf* source = file.rdbuf();
+    for (;;) {
+        const std::size_t at = bytes.size();
+        bytes.resize(at + 65536);
+        const std::streamsize got =
+            source->sgetn(reinterpret_cast<char*>(bytes.data() + at), static_cast<std::streamsize>(65536));
+        bytes.resize(at + static_cast<std::size_t>(std::max<std::streamsize>(got, 0)));
+        if (got < 65536) {
+            break;
+        }
     }
     try {
         return decode_image_bytes(bytes);
