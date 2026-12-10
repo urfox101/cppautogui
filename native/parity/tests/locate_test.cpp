@@ -32,6 +32,7 @@
 #include <random>
 #include <sstream>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace {
@@ -567,6 +568,59 @@ struct FakeDesktop {
     }
 };
 
+int benchmark_locate_target() {
+    using Clock = std::chrono::steady_clock;
+    constexpr std::size_t warmups = 2;
+    constexpr std::size_t samples = 15;
+    const auto measure = [&](std::string_view name, const Screenshot& frame, const Screenshot& needle,
+                             std::optional<float> confidence, std::optional<Rect> expected,
+                             std::optional<ErrorCode> expected_error) {
+        FakeDesktop desktop;
+        desktop.region = desktop.window =
+            Rect{0, 0, static_cast<std::int32_t>(frame.width()), static_cast<std::int32_t>(frame.height())};
+        desktop.frame = [&](int) { return frame; };
+        const auto probe = desktop.probe();
+        std::vector<double> times;
+        for (std::size_t i = 0; i < warmups + samples; ++i) {
+            const auto start = Clock::now();
+            bool correct;
+            try {
+                const TargetHit hit = locate_target(probe, needle, confidence, std::chrono::seconds{0}, no_check);
+                correct = expected && hit.found == *expected && hit.window_bounds == desktop.window;
+            } catch (const Error& error) {
+                correct = expected_error && error.code() == *expected_error;
+            }
+            const std::chrono::duration<double, std::milli> elapsed = Clock::now() - start;
+            CHECK(correct);
+            if (i >= warmups) {
+                times.push_back(elapsed.count());
+            }
+        }
+        CHECK(desktop.captures == static_cast<int>(warmups + samples) && desktop.sleeps.empty());
+        std::sort(times.begin(), times.end());
+        const std::size_t p95 = (times.size() * 95 + 99) / 100 - 1;
+        std::cout << name << " samples=" << times.size() << " median_ms=" << times[times.size() / 2]
+                  << " p95_ms=" << times[p95] << '\n';
+    };
+
+    auto panel = Screenshot::solid(1920, 1080, Rgb{29, 36, 44});
+    plant(panel, Screenshot::solid(1450, 880, Rgb{244, 245, 246}), 65, 70);
+    measure("exact_ambiguous_panel", panel, Screenshot::solid(96, 64, Rgb{244, 245, 246}),
+            std::nullopt, std::nullopt, ErrorCode::InvalidArgument);
+
+    const auto icon = noise(36, 28, 13, 255);
+    auto desktop = noise(1920, 1080, 73, 255);
+    measure("exact_absent_icon", desktop, icon, std::nullopt, std::nullopt, ErrorCode::ImageNotFound);
+    plant(desktop, icon, 1450, 850);
+    measure("exact_unique_icon", desktop, icon, std::nullopt, Rect{1450, 850, 36, 28}, std::nullopt);
+
+    auto dialog = noise(640, 360, 53, 255);
+    const auto button = noise(20, 16, 71, 255);
+    plant(dialog, button, 480, 280);
+    measure("confidence_unique_button", dialog, button, 0.95F, Rect{480, 280, 20, 16}, std::nullopt);
+    return g_failures == 0 ? 0 : 1;
+}
+
 void test_locate_target() {
     const Screenshot needle = Screenshot::solid(10, 10, Rgb{0, 0, 255});
     {
@@ -646,6 +700,66 @@ void test_locate_target() {
         CHECK(thrown.threw && thrown.code == ErrorCode::Cancelled);
         CHECK(desk.captures == 1);
     }
+}
+
+void test_exact_target_matches_full_raster_search() {
+    const Rgb background{2, 3, 5};
+    const Rgb foreground{13, 17, 19};
+    const auto compare = [](const Screenshot& frame, const Screenshot& needle) {
+        const auto full = locate_matches(frame, needle, std::nullopt, no_check);
+        FakeDesktop desk;
+        desk.region.left = -100;
+        desk.frame = [&](int) { return frame; };
+        const auto find = [&] {
+            return locate_target(desk.probe(), needle, std::nullopt, std::chrono::seconds{0}, no_check);
+        };
+        if (full.empty()) {
+            CHECK_THROWS(find(), ErrorCode::ImageNotFound, "image not found");
+        } else if (full.size() > 1) {
+            CHECK_THROWS(find(), ErrorCode::InvalidArgument,
+                         "multiple image matches; use a more distinctive template");
+        } else {
+            Rect expected = full.front();
+            expected.left += desk.region.left;
+            expected.top += desk.region.top;
+            CHECK(find().found == expected);
+        }
+    };
+
+    auto pattern = Screenshot::solid(2, 2, foreground);
+    pattern.set_pixel(0, 1, background);
+    const std::array<Screenshot, 4> needles{
+        Screenshot::solid(1, 1, foreground), Screenshot::solid(3, 1, foreground),
+        Screenshot::solid(2, 2, foreground), pattern};
+    for (unsigned mask = 0; mask < (1U << 12); ++mask) {
+        auto frame = Screenshot::solid(4, 3, background);
+        for (int pixel = 0; pixel < 12; ++pixel) {
+            if ((mask & (1U << pixel)) != 0) {
+                frame.set_pixel(pixel % 4, pixel / 4, foreground);
+            }
+        }
+        for (const auto& needle : needles) {
+            compare(frame, needle);
+        }
+    }
+
+    // At seven pixels of displacement the intersection is 6/20, exactly the
+    // threshold. The hit survives because only IoU > 0.3 is suppressed.
+    const auto needle = Screenshot::solid(13, 1, foreground);
+    compare(Screenshot::solid(19, 1, foreground), needle);
+    compare(Screenshot::solid(20, 1, foreground), needle);
+
+    // A stale ambiguous frame must be discarded before interpreting its hits.
+    FakeDesktop desk;
+    desk.frame = [&](int index) { return Screenshot::solid(index == 0 ? 20 : 13, 1, foreground); };
+    desk.on_capture = [](FakeDesktop& d) {
+        if (d.captures == 1) {
+            d.window.left += 5;
+        }
+    };
+    const auto result = locate_target(desk.probe(), needle, std::nullopt, std::chrono::seconds{1}, no_check);
+    CHECK(desk.captures == 2);
+    CHECK(result.window_bounds == desk.window);
 }
 
 // ---------------------------------------------------------------------------
@@ -1415,7 +1529,10 @@ void test_tools_validate_before_touching_session() {
 
 } // namespace
 
-int main() {
+int main(int argc, char** argv) {
+    if (argc == 2 && std::string_view(argv[1]) == "--benchmark") {
+        return benchmark_locate_target();
+    }
     test_exact_basics();
     test_needle_larger_and_invalid_images();
     test_search_can_be_interrupted();
@@ -1425,6 +1542,7 @@ int main() {
     test_suppress_overlap();
     test_matches_rust_oracle();
     test_locate_target();
+    test_exact_target_matches_full_raster_search();
     test_argument_decoding();
     test_search_plan();
     test_template_paths();

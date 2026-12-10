@@ -39,6 +39,7 @@ using autogui::Screenshot;
 // Searches up to this many window evaluations use the exact direct scorer, as
 // in rsautogui (confidence.rs `workload <= 2_000_000`).
 constexpr std::uint64_t kDirectWorkload = 2'000'000;
+constexpr float kOverlapThreshold = 0.3F;
 
 [[nodiscard]] std::uint8_t luma(const std::uint8_t* p) noexcept {
     return static_cast<std::uint8_t>((static_cast<std::uint32_t>(p[0]) * 299U +
@@ -576,7 +577,7 @@ std::vector<Rect> suppress_overlap(std::vector<Rect> hits, const LocateCheck& ch
                     continue;
                 }
                 overlaps = std::ranges::any_of(
-                    it->second, [&](std::size_t i) { return iou(kept[i], h) > 0.3F; });
+                    it->second, [&](std::size_t i) { return iou(kept[i], h) > kOverlapThreshold; });
             }
         }
         if (overlaps) {
@@ -588,8 +589,10 @@ std::vector<Rect> suppress_overlap(std::vector<Rect> hits, const LocateCheck& ch
     return kept;
 }
 
-std::vector<Rect> locate_exact(const Screenshot& haystack, const Screenshot& needle, bool grayscale,
-                               const LocateCheck& check) {
+namespace {
+
+std::vector<Rect> scan_exact(const Screenshot& haystack, const Screenshot& needle, bool grayscale,
+                             const LocateCheck& check, bool stop_when_ambiguous) {
     const std::size_t hw = haystack.width();
     const std::size_t nw = needle.width();
     const std::size_t nh = needle.height();
@@ -597,19 +600,18 @@ std::vector<Rect> locate_exact(const Screenshot& haystack, const Screenshot& nee
         return {};
     }
     const std::size_t channels = grayscale ? 1 : 3;
-    // Packed planes: RGB bytes, or one luma byte per pixel.
-    const auto plane = [&](const Screenshot& image) {
-        if (!grayscale) {
-            return image.pixels();
-        }
+    // RGB already has the required layout. Only grayscale needs a new plane.
+    const auto luma_plane = [](const Screenshot& image) {
         std::vector<std::uint8_t> out(image.pixels().size() / 3);
         for (std::size_t i = 0; i < out.size(); ++i) {
             out[i] = luma(&image.pixels()[i * 3]);
         }
         return out;
     };
-    const std::vector<std::uint8_t> hay_plane = plane(haystack);
-    const std::vector<std::uint8_t> needle_plane = plane(needle);
+    const auto gray_hay = grayscale ? luma_plane(haystack) : std::vector<std::uint8_t>{};
+    const auto gray_needle = grayscale ? luma_plane(needle) : std::vector<std::uint8_t>{};
+    const auto& hay_plane = grayscale ? gray_hay : haystack.pixels();
+    const auto& needle_plane = grayscale ? gray_needle : needle.pixels();
     const auto key = [&](const std::vector<std::uint8_t>& p, std::size_t pixel) {
         std::uint32_t k = 0;
         for (std::size_t c = 0; c < channels; ++c) {
@@ -639,7 +641,7 @@ std::vector<Rect> locate_exact(const Screenshot& haystack, const Screenshot& nee
     const std::size_t hay_stride = hw * channels;
     const std::size_t needle_stride = nw * channels;
     std::vector<Rect> hits;
-    for (std::size_t y = 0; y < rows; ++y) {
+    for (std::size_t y = 0; y < rows && (!stop_when_ambiguous || hits.size() < 2); ++y) {
         if (y % 16 == 0 && check) {
             check();
         }
@@ -655,13 +657,36 @@ std::vector<Rect> locate_exact(const Screenshot& haystack, const Screenshot& nee
                                   hay_plane.begin() +
                                       static_cast<std::ptrdiff_t>((y + ny) * hay_stride + x * channels));
             }
-            if (same) {
-                hits.push_back(Rect{static_cast<std::int32_t>(x), static_cast<std::int32_t>(y),
-                                    static_cast<std::int32_t>(nw), static_cast<std::int32_t>(nh)});
+            if (!same) {
+                continue;
+            }
+            const Rect hit{static_cast<std::int32_t>(x), static_cast<std::int32_t>(y),
+                           static_cast<std::int32_t>(nw), static_cast<std::int32_t>(nh)};
+            // Exact hits have equal scores. The first survives in raster order,
+            // so the first hit it does not suppress settles ambiguity.
+            if (stop_when_ambiguous && !hits.empty() && iou(hits.front(), hit) > kOverlapThreshold) {
+                continue;
+            }
+            hits.push_back(hit);
+            if (stop_when_ambiguous && hits.size() == 2) {
+                break;
             }
         }
     }
-    return suppress_overlap(std::move(hits), check);
+    if (!stop_when_ambiguous) {
+        return suppress_overlap(std::move(hits), check);
+    }
+    if (!hits.empty() && check) {
+        check();
+    }
+    return hits;
+}
+
+} // namespace
+
+std::vector<Rect> locate_exact(const Screenshot& haystack, const Screenshot& needle, bool grayscale,
+                               const LocateCheck& check) {
+    return scan_exact(haystack, needle, grayscale, check, false);
 }
 
 std::vector<Rect> locate_matches_reference(const Screenshot& haystack, const Screenshot& needle,
@@ -694,8 +719,11 @@ std::vector<Rect> locate_matches_reference(const Screenshot& haystack, const Scr
     return ranked(std::move(found), check);
 }
 
-std::vector<Rect> locate_matches(const Screenshot& haystack, const Screenshot& needle,
-                                 std::optional<float> confidence, const LocateCheck& check) {
+namespace {
+
+std::vector<Rect> find_matches(const Screenshot& haystack, const Screenshot& needle,
+                              std::optional<float> confidence, const LocateCheck& check,
+                              bool stop_when_ambiguous) {
     if (needle.width() == 0 || needle.height() == 0 || haystack.width() == 0 ||
         haystack.height() == 0) {
         throw Error(ErrorCode::InvalidArgument, "image dimensions must be positive");
@@ -710,7 +738,7 @@ std::vector<Rect> locate_matches(const Screenshot& haystack, const Screenshot& n
         throw Error(ErrorCode::InvalidArgument, "needle larger than search region");
     }
     if (!confidence) {
-        return locate_exact(haystack, needle, false, check);
+        return scan_exact(haystack, needle, false, check, stop_when_ambiguous);
     }
     const std::uint64_t columns = haystack.width() - needle.width() + 1;
     const std::uint64_t rows = haystack.height() - needle.height() + 1;
@@ -725,6 +753,13 @@ std::vector<Rect> locate_matches(const Screenshot& haystack, const Screenshot& n
         return locate_matches_reference(haystack, needle, false, *confidence, check);
     }
     return ranked(fft_candidates(haystack, needle, tpl, *confidence, check), check);
+}
+
+} // namespace
+
+std::vector<Rect> locate_matches(const Screenshot& haystack, const Screenshot& needle,
+                                 std::optional<float> confidence, const LocateCheck& check) {
+    return find_matches(haystack, needle, confidence, check, false);
 }
 
 void ensure_active(const autogui::Window& window) {
@@ -745,7 +780,7 @@ TargetHit locate_target(const TargetProbe& probe, const Screenshot& needle,
         const Rect window_rect = probe.window_rect();
         const Rect region = probe.region();
         const Screenshot frame = probe.capture(region);
-        const std::vector<Rect> matches = locate_matches(frame, needle, confidence, check);
+        const std::vector<Rect> matches = find_matches(frame, needle, confidence, check, true);
         if (probe.is_active() && window_rect == probe.window_rect()) {
             if (matches.size() > 1) {
                 throw Error(ErrorCode::InvalidArgument,

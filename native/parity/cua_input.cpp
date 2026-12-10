@@ -91,21 +91,25 @@ void HeldInputs::check_unpress(MouseButton button) const {
 }
 
 void HeldInputs::press_key(const std::string& canonical, const InputOps& ops) {
+    // Allocate the key and its ledger slot before sending input.
+    std::string held_key = canonical;
+    keys_.reserve(kMaxHeldKeys);
     try {
-        ops.press_key(canonical);
+        ops.press_key(held_key);
     } catch (...) {
         // The SDK reports the stop chord or fail-safe after sending the key.
         try {
-            ops.release_key(canonical);
+            ops.release_key(held_key);
         } catch (...) {
             // The original error is the one to report.
         }
         throw;
     }
-    keys_.push_back(canonical);
+    keys_.push_back(std::move(held_key));
 }
 
 void HeldInputs::press_button(MouseButton button, const InputOps& ops) {
+    buttons_.reserve(3);
     try {
         ops.press_button(button);
     } catch (...) {
@@ -177,11 +181,9 @@ void HeldInputLedger::set_release_ops(InputOps ops) {
 }
 
 HeldInputs::Released HeldInputLedger::release_all(const InputOps& fallback) noexcept {
-    const std::lock_guard<std::mutex> lock(mutex_);
-    if (held_.empty()) {
-        return {};
-    }
-    return held_.release_all(release_ops_ ? *release_ops_ : fallback);
+    return with_release_ops(fallback, [](HeldInputs& held, const InputOps& ops) {
+        return held.release_all(ops);
+    });
 }
 
 std::array<bool, 3> HeldInputLedger::button_mask() noexcept {
@@ -338,11 +340,12 @@ ToolResult key_down(Session& session, const json& args, const Check& check) {
 ToolResult key_up(Session& session, const json& args) {
     const Args a(args, {"key"}, "struct KeyUp");
     const auto key = a.string("key");
-    return ToolResult{session.held_inputs().with([&](HeldInputs& held) {
-        const auto canonical = held.check_release(key);
-        held.release_key(canonical, session_ops(session));
-        return with_held(json{{"key", canonical}, {"released", true}}, held);
-    })};
+    return ToolResult{session.held_inputs().with_release_ops(
+        session_ops(session), [&](HeldInputs& held, const InputOps& ops) {
+            const auto canonical = held.check_release(key);
+            held.release_key(canonical, ops);
+            return with_held(json{{"key", canonical}, {"released", true}}, held);
+        })};
 }
 
 ToolResult mouse_button(Session& session, bool down, const json& args, const Check& check) {
@@ -378,15 +381,16 @@ ToolResult mouse_button(Session& session, bool down, const json& args, const Che
 
 ToolResult release_inputs(Session& session, const json& args) {
     const Args a(args, {}, "struct Empty");
-    return ToolResult{session.held_inputs().with([&](HeldInputs& held) {
-        const auto released = held.release_all(session_ops(session));
-        if (!held.empty()) {
-            throw Error(ErrorCode::Input,
-                        "some held inputs could not be released; call release_inputs again");
-        }
-        return with_held(
-            json{{"released_keys", released.keys}, {"released_buttons", released.buttons}}, held);
-    })};
+    return ToolResult{session.held_inputs().with_release_ops(
+        session_ops(session), [](HeldInputs& held, const InputOps& ops) {
+            const auto released = held.release_all(ops);
+            if (!held.empty()) {
+                throw Error(ErrorCode::Input,
+                            "some held inputs could not be released; call release_inputs again");
+            }
+            return with_held(
+                json{{"released_keys", released.keys}, {"released_buttons", released.buttons}}, held);
+        })};
 }
 
 } // namespace

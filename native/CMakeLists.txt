@@ -31,12 +31,18 @@ foreach(module input clipboard observe recording)
 endforeach()
 configure_file(parity/cua_tools_data.hpp.in cua_tools_data.hpp @ONLY)
 
-add_library(visual_capture STATIC capture.cpp)
+add_library(visual_capture STATIC capture.cpp wic_png.cpp)
 target_link_libraries(visual_capture PUBLIC autogui_sdk windowscodecs ole32 crypt32 uuid gdi32 user32)
 target_compile_features(visual_capture PUBLIC cxx_std_20)
 target_compile_options(visual_capture PRIVATE -Wall -Wextra -Wpedantic)
 
 # rsautogui 3e52013 tool contract (all 27 tools), ported under parity/.
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS parity/rsautogui_tools.json)
+file(READ "${CMAKE_CURRENT_SOURCE_DIR}/parity/rsautogui_tools.json" PARITY_TOOL_DEFINITIONS)
+# Remove line breaks and indentation outside JSON strings to avoid embedding pretty-printing.
+string(REGEX REPLACE "\r?\n[ \t]*" "" PARITY_TOOL_DEFINITIONS "${PARITY_TOOL_DEFINITIONS}")
+configure_file(parity/tools_data.hpp.in tools_data.hpp @ONLY)
+
 set(parity_window_sources parity/desktop.cpp parity/window_info.cpp parity/window_tools.cpp)
 set(parity_ui_sources parity/uia_client.cpp parity/ui_tools.cpp)
 set(parity_cua_sources parity/cua_tools.cpp parity/cua_input.cpp parity/cua_clipboard.cpp
@@ -52,7 +58,7 @@ add_library(parity_tools STATIC
     ${parity_window_sources} ${parity_ui_sources} ${parity_locate_sources})
 set(parity_system_libraries windowscodecs ole32 oleaut32 uuid gdi32 user32 wtsapi32 secur32
     advapi32 shlwapi psapi)
-target_link_libraries(parity_tools PUBLIC autogui_sdk ${parity_system_libraries})
+target_link_libraries(parity_tools PUBLIC autogui_sdk ${parity_system_libraries} PRIVATE visual_capture)
 target_compile_features(parity_tools PUBLIC cxx_std_20)
 target_compile_definitions(parity_tools PRIVATE CPP_AUTOGUI_VERSION="${PROJECT_VERSION}")
 # GCC 12 reports -Wrestrict and -Wmaybe-uninitialized inside libstdc++ and json.hpp at -O2.
@@ -82,6 +88,16 @@ if(BUILD_TESTING)
     target_link_libraries(capture_test PRIVATE visual_capture)
     target_link_options(capture_test PRIVATE -static)
     add_test(NAME png_and_geometry COMMAND capture_test)
+    add_executable(historical_properties_test historical_properties_test.cpp activity_log.cpp
+        catalog.cpp visual_session.cpp)
+    target_link_libraries(historical_properties_test PRIVATE visual_capture parity_tools)
+    target_link_options(historical_properties_test PRIVATE -static
+        -Wl,--wrap,_ZN7autogui20make_default_backendEv
+        -Wl,--wrap,_ZN10cppautogui6native6parity7Session8activateERKN7autogui6WindowERKSt8functionIFvvEE
+        -Wl,--wrap,_ZNK10cppautogui6native6parity7Session6targetERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE)
+    add_test(NAME historical_properties COMMAND historical_properties_test)
+    set_tests_properties(historical_properties PROPERTIES ENVIRONMENT
+        "AUTOGUI_OVERLAY=0;AUTOGUI_ACTION_LOG=0")
     # Tests of the whole parity library.
     foreach(name core keyboard batch observe cua)
         add_executable(parity_${name}_test parity/tests/${name}_test.cpp)
@@ -112,8 +128,12 @@ if(BUILD_TESTING)
     set_tests_properties(cua_mcp PROPERTIES ENVIRONMENT "AUTOGUI_OVERLAY=0;AUTOGUI_ACTION_LOG=0")
     add_test(NAME parity_catalog COMMAND "${Python3_EXECUTABLE}"
         "${CMAKE_CURRENT_SOURCE_DIR}/parity/tests/test_parity_catalog.py")
+    set_tests_properties(parity_catalog PROPERTIES
+        ENVIRONMENT "CPP_AUTOGUI_PARITY_CATALOG_HEADER=${CMAKE_CURRENT_BINARY_DIR}/tools_data.hpp")
     add_test(NAME tool_catalog COMMAND "${Python3_EXECUTABLE}" "${sdk_root}/tests/test_tool_catalog.py")
     add_test(NAME native_protocol COMMAND "${Python3_EXECUTABLE}" "${sdk_root}/tests/native_protocol_smoke.py"
+        $<TARGET_FILE:cppautogui-control>)
+    add_test(NAME history_mcp_properties COMMAND "${Python3_EXECUTABLE}" "${sdk_root}/tests/history_properties.py"
         $<TARGET_FILE:cppautogui-control>)
     add_test(NAME screensaver_watchdog COMMAND "${Python3_EXECUTABLE}"
         "${sdk_root}/tests/screensaver_watchdog_smoke.py" $<TARGET_FILE:cppautogui-control>)

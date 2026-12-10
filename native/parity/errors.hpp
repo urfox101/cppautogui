@@ -14,6 +14,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include <algorithm>
 #include <cstdint>
 #include <exception>
 #include <initializer_list>
@@ -82,6 +83,22 @@ class Args {
   private:
     const nlohmann::json& value_;
 };
+
+// Visit values in serde_json's sorted key order. Validating each field as it
+// is seen preserves the precedence between unknown fields and invalid values.
+template <class Visitor>
+void visit_struct(const nlohmann::json& value, std::initializer_list<std::string_view> fields,
+                  std::string_view type, Visitor&& visit_field) {
+    if (!value.is_object()) {
+        [[maybe_unused]] const Args reject(value, fields, type);
+    }
+    for (const auto& [key, field] : value.items()) {
+        if (std::find(fields.begin(), fields.end(), key) == fields.end()) {
+            [[maybe_unused]] const Args reject(value, fields, type);
+        }
+        visit_field(key, field);
+    }
+}
 
 // Typed conversions of one JSON value with serde's error wording.
 [[nodiscard]] std::int32_t to_i32(const nlohmann::json& value);

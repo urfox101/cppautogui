@@ -87,9 +87,14 @@ class HeldInputLedger {
         return std::forward<F>(fn)(held_);
     }
 
-    // Release operations for releases outside a tool call: the stop watcher,
-    // the stop backstop and the end of the connection. They must not touch
-    // state the stdio thread uses unsynchronized (e.g. AutoGui settings).
+    // Native releases need the backend result before removing a hold.
+    template <class F> decltype(auto) with_release_ops(const InputOps& fallback, F&& fn) {
+        const std::lock_guard<std::mutex> lock(mutex_);
+        return std::forward<F>(fn)(held_, release_ops_ ? *release_ops_ : fallback);
+    }
+
+    // These operations also run on the watcher. They must not touch state the
+    // stdio thread uses unsynchronized (e.g. AutoGui settings).
     void set_release_ops(InputOps ops);
 
     // Releases every hold with the release operations set above, or
