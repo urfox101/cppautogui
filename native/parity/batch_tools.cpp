@@ -7,7 +7,6 @@
 
 #include <algorithm>
 #include <exception>
-#include <initializer_list>
 #include <utility>
 
 namespace cppautogui::native::parity {
@@ -23,22 +22,6 @@ constexpr std::array<std::string_view, 3> forbidden{"run", "app_launch", "screen
 template <std::size_t N>
 bool listed(const std::array<std::string_view, N>& names, std::string_view name) noexcept {
     return std::find(names.begin(), names.end(), name) != names.end();
-}
-
-// serde's derived visitor for a `deny_unknown_fields` struct (keys sorted,
-// first unknown key fails with serde's wording, raised by Args).
-template <class F>
-void visit_struct(const json& value, std::initializer_list<std::string_view> fields,
-                  std::string_view type, F&& on_field) {
-    if (!value.is_object()) {
-        [[maybe_unused]] const Args reject(value, fields, type);
-    }
-    for (const auto& [key, field] : value.items()) {
-        if (std::find(fields.begin(), fields.end(), key) == fields.end()) {
-            [[maybe_unused]] const Args reject(value, fields, type);
-        }
-        on_field(key, field);
-    }
 }
 
 struct RawStep {

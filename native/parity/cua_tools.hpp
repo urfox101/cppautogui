@@ -48,9 +48,9 @@ ToolResult call_cua_input(Session&, const std::string& name, const json& args, c
 // call runs. Thread-safe: it touches only the held-input ledger and, through
 // the release operations set by cua_set_release_backend, the backend.
 void cua_release_held_inputs(Session&) noexcept;
-// Routes releases outside tool calls (stop watcher, backstop, shutdown)
-// straight to `backend` (key/button up), which must be thread-safe and
-// outlive the Session.
+// Routes the watcher, backstop, shutdown, key_up and release_inputs straight
+// to `backend`, which must be thread-safe and outlive the Session. A failed
+// release leaves the hold in the ledger for another attempt.
 void cua_set_release_backend(Session&, autogui::Backend& backend);
 // The buttons held by mouse_down, indexed by autogui::MouseButton. A failed
 // call must not release them; only the stop chord, mouse_up, release_inputs

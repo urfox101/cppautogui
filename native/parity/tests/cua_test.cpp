@@ -99,6 +99,9 @@ class RecordingBackend final : public autogui::Backend {
     }
     void scroll(std::int32_t, std::int32_t) override { log_->add("scroll"); }
     void key(std::string_view name, bool down) override {
+        if (!down && fail_key_release) {
+            throw Error(ErrorCode::Input, "simulated key-up failure");
+        }
         log_->add(std::string("key ") + std::string(name) + (down ? " down" : " up"));
     }
     void text(std::string_view) override { log_->add("text"); }
@@ -106,6 +109,8 @@ class RecordingBackend final : public autogui::Backend {
     [[nodiscard]] autogui::Screenshot capture(std::optional<autogui::Rect>) const override {
         return autogui::Screenshot::solid(1, 1, autogui::Rgb{0, 0, 0});
     }
+
+    bool fail_key_release{false};
 
   private:
     std::shared_ptr<Log> log_;
@@ -149,6 +154,38 @@ struct FakeOps {
 };
 
 // ---- held-input bookkeeping ------------------------------------------------
+
+void failed_explicit_key_release_remains_retryable() {
+    for (const std::string tool : {"key_up", "release_inputs"}) {
+        auto log = std::make_shared<RecordingBackend::Log>();
+        auto owned = std::make_unique<RecordingBackend>(log);
+        RecordingBackend& backend = *owned;
+        autogui::AutoGui gui(std::move(owned), autogui::Settings::for_screen(1920, 1080));
+        autogui::stop::StopLatch stop;
+        Session session(gui, stop);
+        cua_set_release_backend(session, backend);
+        cua_input::InputOps press;
+        press.press_key = [&backend](const std::string& key) { backend.key(key, true); };
+        for (const std::string key : {"shift", "a", "ctrl"}) {
+            session.held_inputs().with([&](cua_input::HeldInputs& held) {
+                held.press_key(held.check_hold(key), press);
+            });
+            const json args = tool == "key_up" ? json{{"key", key}} : json::object();
+            backend.fail_key_release = true;
+            CHECK(throws([&] { (void)session.call(tool, args); }, ErrorCode::Input));
+            const auto retained = session.held_inputs().with([](cua_input::HeldInputs& held) {
+                return held.keys();
+            });
+            CHECK(retained == std::vector<std::string>{key});
+            CHECK(log->snapshot().back() == "key " + key + " down");
+            backend.fail_key_release = false;
+            if (!retained.empty()) {
+                CHECK(session.call(tool, args).data.at("held_keys") == json::array());
+                CHECK(log->snapshot().back() == "key " + key + " up");
+            }
+        }
+    }
+}
 
 void held_key_validation() {
     cua_input::HeldInputs held;
@@ -742,6 +779,7 @@ void watcher_releases_during_long_read_only_call() {
 } // namespace
 
 int main() {
+    failed_explicit_key_release_remains_retryable();
     held_key_validation();
     held_button_validation();
     press_failure_releases();

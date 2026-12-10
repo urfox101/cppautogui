@@ -4,13 +4,14 @@ Run with: python native\\parity\\tests\\test_parity_catalog.py
 """
 
 import json
+import os
 import pathlib
 import re
 import unittest
 
 PARITY_DIR = pathlib.Path(__file__).resolve().parent.parent
 REFERENCE_PATH = PARITY_DIR / "rsautogui_tools.json"
-HEADER_PATH = PARITY_DIR / "tools_data.hpp"
+HEADER_TEMPLATE = PARITY_DIR / "tools_data.hpp.in"
 
 REFERENCE_NAMES = [
     "session_status", "displays_list", "display_capture", "window_to_display",
@@ -30,7 +31,14 @@ def load_json(path):
 
 
 def header_json_text():
-    text = HEADER_PATH.read_text(encoding="utf-8")
+    configured = os.environ.get("CPP_AUTOGUI_PARITY_CATALOG_HEADER")
+    if configured:
+        text = pathlib.Path(configured).read_text(encoding="utf-8")
+    else:
+        # Also support running the snapshot tests without a CMake build tree.
+        text = HEADER_TEMPLATE.read_text(encoding="utf-8").replace(
+            "@PARITY_TOOL_DEFINITIONS@", REFERENCE_PATH.read_text(encoding="utf-8")
+        )
     literals = RAW_LITERAL.findall(text)
     if not literals:
         raise AssertionError("no toolcatalog raw string literal in tools_data.hpp")

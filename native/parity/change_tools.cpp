@@ -10,7 +10,6 @@
 #include <autogui/window.hpp>
 
 #include <algorithm>
-#include <initializer_list>
 #include <string_view>
 #include <thread>
 #include <utility>
@@ -26,23 +25,6 @@ using nlohmann::json;
 using namespace std::chrono_literals;
 
 constexpr auto sleep_slice = 16ms;
-
-// serde's derived visitor for a `deny_unknown_fields` struct: keys in
-// sorted order (serde_json's Map is a BTreeMap, like nlohmann's object),
-// the first unknown key fails with serde's wording (raised by Args).
-template <class F>
-void visit_struct(const json& value, std::initializer_list<std::string_view> fields,
-                  std::string_view type, F&& on_field) {
-    if (!value.is_object()) {
-        [[maybe_unused]] const Args reject(value, fields, type);
-    }
-    for (const auto& [key, field] : value.items()) {
-        if (std::find(fields.begin(), fields.end(), key) == fields.end()) {
-            [[maybe_unused]] const Args reject(value, fields, type);
-        }
-        on_field(key, field);
-    }
-}
 
 double to_f64(const json& value) {
     if (!value.is_number()) {

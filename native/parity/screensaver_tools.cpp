@@ -25,7 +25,6 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cwchar>
-#include <initializer_list>
 #include <iostream>
 #include <mutex>
 #include <stdexcept>
@@ -575,21 +574,6 @@ class WindowsPlatform final : public Platform {
         std::this_thread::sleep_for(duration);
     }
 };
-
-// serde visitor for a deny_unknown_fields struct (sorted keys).
-template <class F>
-void visit_struct(const json& value, std::initializer_list<std::string_view> fields,
-                  std::string_view type, F&& on_field) {
-    if (!value.is_object()) {
-        [[maybe_unused]] const Args reject(value, fields, type);
-    }
-    for (const auto& [key, field] : value.items()) {
-        if (std::find(fields.begin(), fields.end(), key) == fields.end()) {
-            [[maybe_unused]] const Args reject(value, fields, type);
-        }
-        on_field(key, field);
-    }
-}
 
 } // namespace
 
@@ -1342,14 +1326,14 @@ ToolResult call_screensaver(Session& session, const std::string& /*name*/, const
     const Check check = check_in ? check_in : Check([] {});
     std::optional<std::string> action;
     std::optional<std::uint64_t> seconds;
-    screensaver::visit_struct(args, {"action", "seconds"}, "struct Saver",
-                              [&](const std::string& key, const json& v) {
-                                  if (key == "action") {
-                                      action = to_string(v);
-                                  } else if (!v.is_null()) {
-                                      seconds = to_u64(v);
-                                  }
-                              });
+    visit_struct(args, {"action", "seconds"}, "struct Saver",
+                 [&](const std::string& key, const json& v) {
+                     if (key == "action") {
+                         action = to_string(v);
+                     } else if (!v.is_null()) {
+                         seconds = to_u64(v);
+                     }
+                 });
     if (!action) {
         invalid_arguments("missing field `action`");
     }

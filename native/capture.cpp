@@ -1,13 +1,11 @@
 #include "capture.hpp"
+#include "wic_png.hpp"
 
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
 #include <windows.h>
-#include <objidl.h>
 #include <shellscalingapi.h>
-#include <wincodec.h>
-#include <wincrypt.h>
 
 #include <algorithm>
 #include <bit>
@@ -24,7 +22,6 @@ constexpr std::uint32_t min_resize_width = 256;
 constexpr std::uint32_t max_resize_width = 16384;
 constexpr std::uint64_t max_capture_pixels = 16ULL * 1024 * 1024;
 constexpr std::uint32_t rgb_channels = 3;
-constexpr std::uint64_t max_png_bytes = 12ULL * 1024 * 1024;
 
 using GetThreadContext = DPI_AWARENESS_CONTEXT (WINAPI*)();
 using ContextsEqual = BOOL (WINAPI*)(DPI_AWARENESS_CONTEXT, DPI_AWARENESS_CONTEXT);
@@ -42,39 +39,6 @@ void check_hresult(HRESULT result, const char* operation) {
 [[noreturn]] void throw_win32(DWORD error, const char* operation) {
     throw std::system_error(static_cast<int>(error), std::system_category(), operation);
 }
-
-class ComApartment {
-  public:
-    ComApartment() : result_{CoInitializeEx(nullptr, COINIT_MULTITHREADED)} {
-        // An existing STA is usable for WIC and belongs to the caller.
-        if (result_ != RPC_E_CHANGED_MODE) {
-            check_hresult(result_, "CoInitializeEx");
-        }
-    }
-    ~ComApartment() {
-        if (SUCCEEDED(result_)) {
-            CoUninitialize();
-        }
-    }
-    ComApartment(const ComApartment&) = delete;
-    ComApartment& operator=(const ComApartment&) = delete;
-
-  private:
-    HRESULT result_;
-};
-
-struct ReleaseCom {
-    template<class T>
-    void operator()(T* object) const noexcept { object->Release(); }
-};
-
-template<class T>
-using ComPtr = std::unique_ptr<T, ReleaseCom>;
-
-struct UnlockGlobal {
-    HGLOBAL handle;
-    void operator()(const BYTE*) const noexcept { GlobalUnlock(handle); }
-};
 
 struct UnloadModule {
     void operator()(HMODULE module) const noexcept { FreeLibrary(module); }
@@ -117,37 +81,6 @@ CaptureGeometry capture_geometry(const autogui::Screenshot& screenshot, autogui:
             {static_cast<std::int32_t>(image_width), static_cast<std::int32_t>(image_height)}};
 }
 
-std::string stream_base64(IStream& stream) {
-    STATSTG stat{};
-    check_hresult(stream.Stat(&stat, STATFLAG_NONAME), "IStream::Stat");
-    if (stat.cbSize.QuadPart == 0) {
-        throw std::runtime_error("WIC produced an empty PNG");
-    }
-    if (stat.cbSize.QuadPart > max_png_bytes) {
-        throw std::runtime_error("encoded PNG exceeds 12 MiB; use a smaller max_width or region");
-    }
-    HGLOBAL memory{};
-    check_hresult(GetHGlobalFromStream(&stream, &memory), "GetHGlobalFromStream");
-    const std::unique_ptr<const BYTE, UnlockGlobal> bytes{
-        static_cast<const BYTE*>(GlobalLock(memory)), UnlockGlobal{memory}};
-    if (!bytes) {
-        throw_win32(GetLastError(), "GlobalLock");
-    }
-    const auto size = static_cast<DWORD>(stat.cbSize.QuadPart);
-    constexpr DWORD flags = CRYPT_STRING_BASE64 | CRYPT_STRING_NOCRLF;
-    DWORD string_size{};
-    if (!CryptBinaryToStringA(bytes.get(), size, flags, nullptr, &string_size)) {
-        throw_win32(GetLastError(), "CryptBinaryToStringA size");
-    }
-    std::string result(string_size, '\0');
-    if (!CryptBinaryToStringA(bytes.get(), size, flags, result.data(), &string_size)) {
-        throw_win32(GetLastError(), "CryptBinaryToStringA");
-    }
-    // The size-taking call includes the null terminator, while the writing call excludes it.
-    result.resize(string_size);
-    return result;
-}
-
 std::optional<DpiAwareness> thread_monitor_awareness(HMODULE user32) {
     const auto get_context = resolve<GetThreadContext>(
         user32, "GetThreadDpiAwarenessContext");
@@ -170,57 +103,7 @@ std::optional<DpiAwareness> thread_monitor_awareness(HMODULE user32) {
 EncodedCapture encode_capture_png(const autogui::Screenshot& screenshot, autogui::Point origin,
                                   std::optional<std::uint32_t> max_width) {
     const auto geometry = capture_geometry(screenshot, origin, max_width);
-    const ComApartment apartment;
-    IWICImagingFactory* raw_factory{};
-    check_hresult(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
-                                   IID_IWICImagingFactory, reinterpret_cast<void**>(&raw_factory)),
-                  "CoCreateInstance(WICImagingFactory)");
-    const ComPtr<IWICImagingFactory> factory{raw_factory};
-
-    IWICBitmap* raw_bitmap{};
-    const auto& pixels = screenshot.pixels();
-    // WIC's buffer parameter is declared mutable but its input is only read.
-    check_hresult(factory->CreateBitmapFromMemory(
-                      screenshot.width(), screenshot.height(), GUID_WICPixelFormat24bppRGB,
-                      screenshot.width() * rgb_channels, static_cast<UINT>(pixels.size()),
-                      const_cast<BYTE*>(pixels.data()), &raw_bitmap),
-                  "CreateBitmapFromMemory");
-    const ComPtr<IWICBitmap> bitmap{raw_bitmap};
-    const auto image_width = static_cast<UINT>(geometry.image.width);
-    const auto image_height = static_cast<UINT>(geometry.image.height);
-    IWICBitmapSource* source = bitmap.get();
-    ComPtr<IWICBitmapScaler> scaler;
-    if (image_width != screenshot.width()) {
-        IWICBitmapScaler* raw_scaler{};
-        check_hresult(factory->CreateBitmapScaler(&raw_scaler), "CreateBitmapScaler");
-        scaler.reset(raw_scaler);
-        check_hresult(scaler->Initialize(source, image_width, image_height,
-                                         WICBitmapInterpolationModeFant),
-                      "IWICBitmapScaler::Initialize");
-        source = scaler.get();
-    }
-
-    IStream* raw_stream{};
-    check_hresult(CreateStreamOnHGlobal(nullptr, TRUE, &raw_stream), "CreateStreamOnHGlobal");
-    const ComPtr<IStream> stream{raw_stream};
-    IWICBitmapEncoder* raw_encoder{};
-    check_hresult(factory->CreateEncoder(GUID_ContainerFormatPng, nullptr, &raw_encoder),
-                  "CreateEncoder(PNG)");
-    const ComPtr<IWICBitmapEncoder> encoder{raw_encoder};
-    check_hresult(encoder->Initialize(stream.get(), WICBitmapEncoderNoCache),
-                  "IWICBitmapEncoder::Initialize");
-    IWICBitmapFrameEncode* raw_frame{};
-    check_hresult(encoder->CreateNewFrame(&raw_frame, nullptr), "CreateNewFrame");
-    const ComPtr<IWICBitmapFrameEncode> frame{raw_frame};
-    check_hresult(frame->Initialize(nullptr), "IWICBitmapFrameEncode::Initialize");
-    check_hresult(frame->SetSize(image_width, image_height), "IWICBitmapFrameEncode::SetSize");
-    WICPixelFormatGUID output_format = GUID_WICPixelFormat24bppBGR;
-    check_hresult(frame->SetPixelFormat(&output_format), "IWICBitmapFrameEncode::SetPixelFormat");
-    // WriteSource converts the WIC source to the negotiated encoder pixel format.
-    check_hresult(frame->WriteSource(source, nullptr), "IWICBitmapFrameEncode::WriteSource");
-    check_hresult(frame->Commit(), "IWICBitmapFrameEncode::Commit");
-    check_hresult(encoder->Commit(), "IWICBitmapEncoder::Commit");
-    return {geometry, stream_base64(*stream)};
+    return {geometry, wic_png::encode(screenshot, geometry.image, wic_png::Encoding::legacy)};
 }
 
 autogui::Point map_image_point(const CaptureGeometry& geometry, autogui::Point point) {
