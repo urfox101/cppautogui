@@ -109,7 +109,7 @@ Inspired by the cua-driver tool set of [trycua/cua](https://github.com/trycua/cu
 | `key_up` | Releases a key held by `key_down`. | Yes | No |
 | `mouse_down` | Presses a mouse button, optionally moving first. | No | No |
 | `mouse_up` | Releases a mouse button, optionally moving first. | Only without coordinates | No |
-| `release_inputs` | Releases every key and button this connection holds. | Yes | No |
+| `release_inputs` | Releases every key and button this connection holds. If any release fails, returns an error and keeps that input held for a retry. | Yes | No |
 | `clipboard_read` | Returns the clipboard's Unicode text. | Yes | Yes |
 | `clipboard_write` | Places Unicode text on the clipboard without pasting it. | No | No |
 | `zoom` | Returns a full-resolution PNG of a rectangle of the latest capture. | Yes | Yes |
@@ -120,7 +120,7 @@ Inspired by the cua-driver tool set of [trycua/cua](https://github.com/trycua/cu
 | `stop_recording` | Stops the trajectory and returns its folder and step count. | Yes | Yes |
 | `recording_status` | Reports whether a trajectory is being recorded, its folder and step count. | Yes | Yes |
 
-- Held keys and buttons are released by `key_up`, `mouse_up`, `release_inputs`, the stop chord and the end of the connection. The stop chord releases them as soon as it is pressed, without another tool call and even while a read-only call such as `wait_change` is still running. At most 8 keys stay held at once.
+- Held keys and buttons are released by `key_up`, `mouse_up`, `release_inputs`, the stop chord and the end of the connection. If a release fails, the call returns an error and the key or button stays recorded as held, so a later call can retry it. When a background watcher detects the latched stop chord, it tries to release held input without another tool call, even while a read-only call such as `wait_change` is still running. At most 8 keys stay held at once.
 - The action log and trajectory JSONL redact typed and clipboard payloads. Recorded screenshots can contain text visible on the desktop.
 - `zoom` reads the stored frame of the latest capture and takes no new screenshot, so its `capture_id` stays usable.
 - A recording goes to `%LOCALAPPDATA%\AutoGui\recordings\<UTC time>` unless `start_recording` gets a `directory`. The folder holds `trajectory.jsonl`, one line per call, and the PNG images returned by those calls.
