@@ -63,7 +63,7 @@ BUTTON_X, BUTTON_Y, BUTTON_W, BUTTON_H = 10, 200, 120, 26
 TYPED_TEXT = "cppautogui-marker"
 PASTED_TEXT = "cppautogui-paste"
 CLIPBOARD_TEXT = "cppautogui all-tools clipboard marker"
-HARMLESS_KEY = "f24"  # no effect in the fixture and no reserved chord
+HARMLESS_KEY = "shift"  # a lone modifier: no effect in the fixture and no reserved chord
 
 SCOPE_ANY = "any"
 SCOPE_POINTER = "pointer"  # sends keyboard, mouse or pointer input
