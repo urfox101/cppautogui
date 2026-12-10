@@ -25,6 +25,33 @@ The two new CTest targets use fixed finite generators. The C++ target routes the
 
 Commits adding tool definitions and features provide context for these fixes. Version-only release commits do not add separate regression cases. The Windows installer lifecycle and ZIP metadata require the corresponding package/CI checks.
 
+## Round 2: commits after v0.5.1 and wider domains
+
+Commits after `v0.5.1`: `2a41120` (#10, the only code change), `7a63335` (merge of #10), `9879e96`/`5e64824` (version 0.5.2 release and merge) and `0e10447`/`56bd09b` (wording only). The properties below are in `native/history_round2_test.cpp` (CTest `history_round2_properties`, C++, in-memory frames and a recording backend, no desktop, no input) unless another file is named. Each uses an independent oracle written in the test.
+
+| History | Invariant | Domain and case count | Mutation check |
+| --- | --- | --- | --- |
+| `2a41120` early-exit exact `locate` | `locate_target` with exact matching reports found/missing/ambiguous and the found rectangle exactly as the full raster search plus IoU > 0.3 suppression does, and `locate_matches` still returns the full suppressed set. | 6,498 cases: every solid strip pair to width 40 (including the IoU = 0.3 boundary, width 13 shifted by 7), every solid rectangle pair in a 12x6 box, and 4,000 fixed-seed random 1-3 colour frames up to 10x6 with needles cut from or independent of the frame. | **Killed** by stopping at one hit (`strip 2/1`), by dropping the overlap skip (`strip 3/2`) and by changing the threshold to 0.25 (`strip 11/7`). |
+| `2a41120` confidence path unchanged | With a confidence the early exit must not apply: `locate_target` agrees with the size of the full `locate_matches` set. | 240 fixed-seed noise frames with 0-3 planted needles. | Not mutation-checked. |
+| `2a41120` failed releases keep holds (`key_up`, `release_inputs`, stop watcher release) | For every held set of three keys and three buttons and every subset whose backend release fails: the call fails exactly when a release failed, the ledger is exactly the failed items, others were released once, release order is buttons first then keys in reverse press order, a retry after repair releases only the retained holds, and everything is released exactly once and idempotently. `key_up` is checked per key. | 2,187 cases (729 held/failure pairs on each of three routes; press order reversed on half). | **Killed** both by restoring the v0.5.1 `cua_input.cpp/.hpp` and by erasing the ledger entry before the backend release. |
+| `2a41120` shared strict argument visitor | Keys are visited in sorted order, each value is validated when seen, an unknown key and a type error therefore take precedence by key order, and missing/range errors come after the visit. Checked through `screensaver`, `run` (including nested step structs) and `wait_change` (nested region). | 401 cases, only inputs that fail in argument parsing so no desktop access occurs. | **Killed** by checking unknown keys in a first pass (`{"seconds":"x","zzz":1}`). |
+| `2a41120` shared WIC PNG encoder | Both capture routes decode to the original pixels, produce identical bytes unscaled, and agree on scaled geometry and pixels. | 90 cases: 14 sizes x 5 patterns plus 256/257 width downscales. | **Killed** by removing the parity route's BGR swap. |
+| `2a41120` generated catalog headers, `9879e96` | Each generated header literal parses to exactly its JSON source (no stray text, no terminator inside), and the server lists 42 unique tools with the parity prefix unchanged. `tests/history_properties.py`, given the build directory. | 6 literals and 42 tools. | Not mutation-checked. |
+| `d090d6b`, `b633eb2`, `53103c0`, `4560f24`, `9879e96` static packaging | `SHA256SUMS.txt` matches the six shipped files, every installer source exists, the builder's required inputs are packaged, 20 public headers, the Linux job only uses `g++-12`, CI trigger paths exist, workflow scripts exist, the live screensaver step follows the build, and the workflow installer version matches CMake and the release notes. `tests/history_properties.py`; nothing is installed or run. | 6 checksums, 7 installer sources, 3 `g++` uses, 4 path filters. | Not mutation-checked. |
+
+Existing coverage of the same commit that was already in `native/parity/tests`: `failed_explicit_key_release_remains_retryable` in `cua_test.cpp` (three single keys on two routes) and `test_exact_target_matches_full_raster_search` in `locate_test.cpp` (4,096 frames of 4x3 times four needles plus the 0.3 boundary). The new properties extend, not replace, them.
+
+Widened rows from round 1 (same test, bigger domains): `619cba1` `key_down` now takes the 84 accepted names of a larger domain (letters, digits, F1-F24, modifiers, navigation keys) instead of five, and fails if the denial is bypassed (**killed** by removing `session.activate`); `dc6dcbf` C-1 now uses twelve deadlines from 10 to 120 ms instead of three; `551713c` capture proofs use 28 `max_width` values around the downscale boundary instead of six.
+
+Uncovered, and why:
+
+- The `press_key`/`press_button` pre-allocation in `2a41120` (an allocation failure after a key is sent must not lose track of it) needs fault injection into `std::vector`; there is no seam.
+- The `2a41120` claim that the shared encoder is byte-identical to v0.5.1 on 3,193,403 bytes is a comparison against old binaries; the properties only compare the two current routes with each other and with a lossless round trip.
+- Performance (1154 ms to 1.2 ms) is not a pass/fail property; correctness of the early exit is. `locate_test --benchmark` remains manual.
+- The installer lifecycle, ZIP metadata, hosted workflow behaviour, the Linux archive and `--live`/`--pointer` desktop smokes stay outside local runs by design.
+- Closed-lease screensaver durations, framing sizes and the SDK archive rows were not widened; their domains are unchanged from round 1.
+- Release rows `d090d6b`/`b633eb2`/`53103c0`/`4560f24` are covered statically only; the packaging and workflow properties would not detect a runtime installer fault.
+
 ## Shipped archive counterexamples
 
 On Windows x64, the probe linked `windows-x86_64/libautogui.a` with SHA-256 `d878a2023444dbcf469c167dcbaab6349929a421f346c56ed70d7556b46c929d`. It used the distributed headers and MinGW GCC 12.2. The archive cannot be equated to any particular commit in the separate source history from this observation.
@@ -37,8 +64,8 @@ On Windows x64, the probe linked `windows-x86_64/libautogui.a` with SHA-256 `d87
 From a Windows Release build configured under `dist/history-native` with the SDK-compatible GCC 12 POSIX/MSVCRT compiler:
 
 ```powershell
-cmake --build dist/history-native --parallel 4 --target historical_properties_test cppautogui-control
-ctest --test-dir dist/history-native --output-on-failure -R '^(historical_properties|history_mcp_properties)$'
+cmake --build dist/history-native --parallel 4 --target historical_properties_test history_round2_test cppautogui-control
+ctest --test-dir dist/history-native --output-on-failure -R '^(historical_properties|history_round2_properties|history_mcp_properties)$'
 ```
 
-The local test run on the `v0.5.1` worktree passed both targets with exit code `0` on Windows 11 x64. CTest used Python 3.12.10 for the process cases. The generators are exhaustive over their listed bounded inputs and have no random seed. These results do not run the installer or hosted workflow, prove an unbounded property, or exercise the real input desktop.
+The local test run on the `v0.5.1` worktree passed both targets with exit code `0` on Windows 11 x64. CTest used Python 3.12.10 for the process cases. The first-pass generators are exhaustive over their listed bounded inputs; round 2 adds fixed-seed generators (constants in the source). These results do not run the installer or hosted workflow, prove an unbounded property, or exercise the real input desktop.

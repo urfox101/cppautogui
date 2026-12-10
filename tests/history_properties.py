@@ -6,9 +6,11 @@ directory. No desktop input, clipboard access, or saver change is needed.
 """
 
 from itertools import product
+import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -156,6 +158,87 @@ def closed_lease_properties(executable, root):
     print("PASS closed lease: 6 valid and 6 invalid durations, no readiness or journal")
 
 
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def raw_literals(text):
+    return re.findall(r'R"(\w+)\((.*?)\)\1"', text, re.S)
+
+
+def generated_catalog_properties(executable, root, build_dir):
+    """PR #10 generates tool catalogs at configure time; the text must be
+    the JSON source unchanged, and the server must serve it."""
+    sources = {
+        "tools_data.hpp": [ROOT / "native/parity/rsautogui_tools.json"],
+        "catalog_data.hpp": [ROOT / "native/tools.json"],
+        "cua_tools_data.hpp": [ROOT / f"native/parity/cua/{m}.json"
+                               for m in ("input", "clipboard", "observe", "recording")],
+    }
+    checked = 0
+    for name, files in sources.items():
+        literals = raw_literals((build_dir / name).read_text(encoding="utf-8"))
+        check(len(literals) == len(files), f"{name}: unexpected number of literals")
+        for (delimiter, body), source in zip(literals, files, strict=True):
+            text = source.read_text(encoding="utf-8")
+            check(f"){delimiter}\"" not in text, f"{source.name} contains its raw-string terminator")
+            check(json.loads(body) == json.loads(text), f"{name} differs from {source.name}")
+            checked += 1
+    status, replies = exchange(executable, root, [
+        request("initialize", 1), request("notifications/initialized"), request("tools/list", 2)])
+    tools = replies[1]["result"]["tools"]
+    names = [tool["name"] for tool in tools]
+    check(len(tools) == 42 and len(set(names)) == 42, f"tool count/uniqueness changed: {len(tools)}")
+    parity = json.loads(sources["tools_data.hpp"][0].read_text(encoding="utf-8"))
+    check(tools[:len(parity)] == parity, "served parity prefix differs from its JSON source")
+    print(f"PASS generated catalogs: {checked} literals equal their JSON and 42 unique tools served")
+
+
+def packaging_properties():
+    """Static checks of the installer inputs, checksums and workflows (d090d6b,
+    b633eb2, 53103c0, 4560f24). Nothing is installed or executed."""
+    sums = [line.split(None, 1) for line in (ROOT / "SHA256SUMS.txt").read_text().splitlines() if line.strip()]
+    check(len(sums) == 6, "SHA256SUMS.txt entry count changed")
+    for digest, name in sums:
+        name = name.strip().lstrip("*")
+        actual = hashlib.sha256((ROOT / name).read_bytes()).hexdigest()
+        check(actual == digest, f"checksum mismatch for {name}")
+
+    iss = (ROOT / "packaging/cppautogui.iss").read_text(encoding="utf-8")
+    sources = re.findall(r'^Source: "([^"]+)"', iss, re.M)
+    for source in sources:
+        matches = list(ROOT.glob(source.replace("\\", "/")))
+        check(matches, f"installer source does not exist: {source}")
+    script = (ROOT / "packaging/build-windows-installer.ps1").read_text(encoding="utf-8")
+    required = re.findall(r"^\s*'([^']+)',?$", script.split("$requiredFiles", 1)[1].split(")", 1)[0], re.M)
+    check(required, "installer builder lists no required files")
+    for relative in required:
+        check(relative in sources or any(relative.startswith(s.split("*")[0]) for s in sources if "*" in s),
+              f"builder requires a file the installer does not package: {relative}")
+        check((ROOT / relative.replace("\\", "/")).exists() or relative.startswith("windows-x86_64"),
+              f"required installer input missing: {relative}")
+    check(len(list((ROOT / "include/autogui").glob("*.hpp"))) == 20, "public header count changed")
+
+    sdk = (ROOT / ".github/workflows/sdk.yml").read_text(encoding="utf-8")
+    compilers = re.findall(r"\bg\+\+(?:-\d+)?\b(?!\s*\))", sdk)
+    check(compilers and all(c == "g++-12" for c in compilers), f"Linux job does not consistently use g++-12: {compilers}")
+    visual = (ROOT / ".github/workflows/native-visual.yml").read_text(encoding="utf-8")
+    paths = re.findall(r"^\s+- '([^']+)'$", visual.split("paths:", 1)[1].split("pull_request:", 1)[0], re.M)
+    check({"native/**", "tests/**", "packaging/**"} <= set(paths), "scoped CI trigger paths changed")
+    for path in paths:
+        check(list(ROOT.glob(path)), f"CI trigger path matches nothing: {path}")
+    for workflow in (sdk, visual):
+        for script_path in set(re.findall(r"(?:tests|packaging)/[\w.-]+\.(?:py|ps1|cpp|iss)", workflow)):
+            check((ROOT / script_path).exists(), f"workflow references a missing file: {script_path}")
+    live = visual.index("screensaver_watchdog_smoke.py")
+    check(visual.index("Build, test and stage") < live and "--live" in visual[live:live + 200],
+          "live screensaver recovery step must follow the build")
+    version = re.search(r"project\(cppautogui_visual VERSION (\S+)", (ROOT / "native/CMakeLists.txt").read_text()).group(1)
+    check(f"-Version {version}" in visual and (ROOT / f"docs/releases/v{version}.md").exists(),
+          "workflow installer version or release notes disagree with the CMake version")
+    print(f"PASS packaging: {len(sums)} checksums, {len(sources)} installer sources, "
+          f"{len(compilers)} g++ uses, {len(paths)} CI path filters")
+
+
 def main():
     executable = Path(sys.argv[1]).resolve(strict=True)
     with tempfile.TemporaryDirectory(prefix="cppautogui-history-mcp-") as sandbox:
@@ -164,6 +247,9 @@ def main():
         initialization_properties(executable, root)
         action_log_settings(executable, root)
         closed_lease_properties(executable, root)
+        packaging_properties()
+        if len(sys.argv) > 2:
+            generated_catalog_properties(executable, root, Path(sys.argv[2]).resolve(strict=True))
 
 
 if __name__ == "__main__":
